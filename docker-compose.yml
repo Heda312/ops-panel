@@ -1,0 +1,48 @@
+services:
+  docker-socket-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    container_name: ops-docker-proxy
+    restart: unless-stopped
+    environment:
+      CONTAINERS: 1
+      INFO: 1
+      EVENTS: 1
+      POST: 1
+      IMAGES: 0
+      EXEC: 0
+      SWARM: 0
+      SECRETS: 0
+      SYSTEM: 0
+      AUTH: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    ports:
+      - "127.0.0.1:2375:2375"
+
+  ops-panel:
+    build: .
+    container_name: ops-panel
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      - docker-socket-proxy
+    environment:
+      - TZ=Asia/Jakarta
+      - PANEL_PORT=${PANEL_PORT:-8090}
+      - LAN_IP=${LAN_IP:-192.168.1.6}
+      - DOCKER_HOST=tcp://127.0.0.1:2375
+      - HOST_PROC=/host/proc
+      - HOST_SYS=/host/sys
+      - DATABASE_URL=sqlite+aiosqlite:////data/panel.db
+      - VAULT_MASTER_KEY=${VAULT_MASTER_KEY}
+      - SESSION_SECRET=${SESSION_SECRET}
+      - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD}
+      - COOKIE_SECURE=${COOKIE_SECURE:-false}
+      - DISK_ALERT_THRESHOLD_PCT=${DISK_ALERT_THRESHOLD_PCT:-85}
+      - GITHUB_SYNC_INTERVAL_MIN=${GITHUB_SYNC_INTERVAL_MIN:-7}
+    volumes:
+      - ./data:/data
+      - ./scripts:/app/scripts
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro

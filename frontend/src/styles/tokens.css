@@ -1,0 +1,31 @@
+:root {
+  /* Warm Beige & Bright Cream Surfaces */
+  --bg-canvas: #F4EFE6;          /* Warm Soft Beige — background utama */
+  --bg-surface: #FFFDF9;         /* Bright Alabaster Cream — permukaan kartu melayang */
+  --bg-surface-muted: #EBE3D5;   /* Sand Block — nested container / pill / table header */
+  --border-voxel: #D8CEBC;       /* Crisp warm border 1.5px */
+  --shadow-voxel: #C9BDAA;       /* Bottom tactile 3D lip untuk efek blok voxel */
+
+  /* Typography Ink (No pure #000000) */
+  --text-primary: #4A3728;       /* Deep Cocoa / Voxel Wood */
+  --text-secondary: #7A6756;     /* Muted Earth */
+
+  /* Bright Cheerful Green Brand System (Saturation <= 80%) */
+  --green-primary: #43B869;      /* Fresh Voxel Grass — CTA utama & status UP/Healthy */
+  --green-mint: #69E0A3;         /* Bright Mint Highlight — active indicator, progress fill */
+  --green-deep: #2B8A4E;         /* Bottom 3D bevel / hover darken */
+  --green-tint: #E4F7EC;         /* Soft Mint Wash — background badge sehat */
+
+  /* Playful Secondary Voxel Accents */
+  --cube-blue: #4D8BF5;          /* Docker / Network / Port links */
+  --cube-blue-tint: #E8F1FE;
+  --sunny-amber: #F5A623;        /* Warning / Behind commits / Pending approval */
+  --sunny-amber-tint: #FEF4E2;
+  --lava-coral: #F26A4B;         /* Error / Down / Destructive CTA */
+  --lava-coral-tint: #FDECE8;
+
+  /* Shapes & Spacing */
+  --radius-card: 10px;
+  --radius-control: 8px;
+  --radius-badge: 6px;
+}
