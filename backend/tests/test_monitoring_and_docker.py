@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import psutil
 import pytest
+from docker.errors import APIError
 from httpx import AsyncClient
 from sqlalchemy import text
 
+from app.config import Settings
 from app.database import get_engine
-from app.services.docker_client import classify_log_level, mask_env_list
-from app.services.host_metrics import host_metrics_collector
+from app.services.docker_client import _serialize_container, classify_log_level, mask_env_list
+from app.services.host_metrics import HostMetricsCollector, host_metrics_collector
 
 
 @pytest.mark.asyncio
@@ -165,3 +168,65 @@ async def test_monitor_crud(authed_client: AsyncClient) -> None:
 
     deleted = await authed_client.delete(f"/api/monitors/{mon_id}")
     assert deleted.status_code == 200
+
+
+def test_cpu_temp_prioritizes_coretemp_and_x86_pkg_over_acpitz(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CPU temp prioritizes hwmon coretemp package, then x86_pkg_temp, and falls back to acpitz."""
+    collector = HostMetricsCollector()
+    monkeypatch.setenv("HOST_SYS", str(tmp_path))
+
+    thermal = tmp_path / "class" / "thermal"
+    (thermal / "thermal_zone0").mkdir(parents=True)
+    (thermal / "thermal_zone0" / "type").write_text("acpitz\n", encoding="utf-8")
+    (thermal / "thermal_zone0" / "temp").write_text("27800\n", encoding="utf-8")
+
+    # Case C: Only acpitz exists -> fallback returns 27.8
+    assert collector._read_cpu_temp_c() == 27.8
+
+    # Case B: x86_pkg_temp exists alongside acpitz -> prefers 44.0
+    (thermal / "thermal_zone2").mkdir(parents=True)
+    (thermal / "thermal_zone2" / "type").write_text("x86_pkg_temp\n", encoding="utf-8")
+    (thermal / "thermal_zone2" / "temp").write_text("44000\n", encoding="utf-8")
+    assert collector._read_cpu_temp_c() == 44.0
+
+    # Case A: hwmon coretemp Package id 0 exists -> prefers 45.0 over core 47.0 and zones
+    hwmon3 = tmp_path / "class" / "hwmon" / "hwmon3"
+    hwmon3.mkdir(parents=True)
+    (hwmon3 / "name").write_text("coretemp\n", encoding="utf-8")
+    (hwmon3 / "temp1_input").write_text("45000\n", encoding="utf-8")
+    (hwmon3 / "temp1_label").write_text("Package id 0\n", encoding="utf-8")
+    (hwmon3 / "temp2_input").write_text("47000\n", encoding="utf-8")
+    (hwmon3 / "temp2_label").write_text("Core 0\n", encoding="utf-8")
+    assert collector._read_cpu_temp_c() == 45.0
+
+
+def test_serialize_container_does_not_access_image_endpoint() -> None:
+    """_serialize_container reads Config.Image from attrs without calling GET /images/<id>/json."""
+
+    class FakeContainer:
+        short_id = "abc12345"
+        name = "web-app"
+        status = "running"
+        attrs = {
+            "Config": {"Image": "nginx:1.27", "Labels": {"panel.name": "Web"}},
+            "State": {"Status": "running"},
+            "NetworkSettings": {"Ports": {}},
+        }
+
+        @property
+        def image(self) -> object:
+            raise APIError("403 Forbidden: IMAGES=0")
+
+    serialized = _serialize_container(FakeContainer(), "192.168.1.6")
+    assert serialized["image"] == "nginx:1.27"
+    assert serialized["display_name"] == "Web"
+
+
+def test_default_admin_username_is_heda(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Settings defaults admin_username to 'heda' when ADMIN_USERNAME env is unset."""
+    monkeypatch.delenv("ADMIN_USERNAME", raising=False)
+    settings = Settings(_env_file=None)
+    assert settings.admin_username == "heda"

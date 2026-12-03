@@ -155,14 +155,14 @@ export function ServicesPorts({
     <div className="space-y-6">
       {/* Header Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <h1 className="text-2xl font-extrabold text-ink">Services &amp; Ports</h1>
           <p className="text-sm text-ink-secondary">
             Docker auto-discovery, manual LAN health checks, and live listening port map on{" "}
             <span className="font-metric font-bold text-ink">{portMap?.lan_ip ?? "192.168.1.6"}</span>
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <VoxelButton size="sm" variant="secondary" onClick={() => void loadAll()}>
             <RefreshCw className="w-3.5 h-3.5" />
             Refresh
@@ -177,8 +177,8 @@ export function ServicesPorts({
       {/* SECTION 1: Docker Containers */}
       <VoxelCard className="voxel-enter space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 flex-wrap">
-            <Box className="w-5 h-5 text-cube-blue" />
+          <div className="flex items-center gap-2 flex-wrap min-w-0">
+            <Box className="w-5 h-5 text-cube-blue shrink-0" />
             <h2 className="text-lg font-extrabold text-ink">Docker Containers</h2>
             <VoxelBadge tone={dockerAvailable ? "green" : "amber"} mono>
               {dockerAvailable ? `${containers.length} discovered` : "Proxy Offline"}
@@ -186,8 +186,8 @@ export function ServicesPorts({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="relative w-48 sm:w-56">
-              <Search className="w-3.5 h-3.5 text-ink-secondary absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <div className="relative w-full sm:w-56">
+              <Search className="w-3.5 h-3.5 text-ink-secondary absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={search}
@@ -196,7 +196,7 @@ export function ServicesPorts({
                 className="voxel-input pl-8 py-1.5 text-xs"
               />
             </div>
-            <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-secondary cursor-pointer select-none">
+            <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-secondary cursor-pointer select-none whitespace-nowrap">
               <input
                 type="checkbox"
                 checked={includeIgnored}
@@ -229,7 +229,7 @@ export function ServicesPorts({
         )}
 
         {!dockerAvailable && dockerError && (
-          <div className="p-3.5 rounded-control bg-sunny-amber-tint border border-[#F5D49B] text-xs font-semibold text-[#8A5605]">
+          <div className="p-3.5 rounded-control bg-sunny-amber-tint border border-[#F5D49B] text-xs font-semibold text-[#8A5605] break-words [overflow-wrap:anywhere]">
             {dockerError}
           </div>
         )}
@@ -250,12 +250,12 @@ export function ServicesPorts({
                       onSelectContainer(c);
                     }
                   }}
-                  className="p-4 rounded-control border-[1.5px] border-border-voxel bg-surface hover:bg-canvas/70 shadow-[0_3px_0_var(--shadow-voxel)] transition-transform hover:-translate-y-0.5 cursor-pointer space-y-3"
+                  className="min-w-0 p-4 rounded-control border-[1.5px] border-border-voxel bg-surface hover:bg-canvas/70 shadow-[0_3px_0_var(--shadow-voxel)] transition-transform hover:-translate-y-0.5 cursor-pointer space-y-3"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-extrabold text-sm text-ink truncate">
+                        <span className="font-extrabold text-sm text-ink truncate max-w-full">
                           {c.display_name}
                         </span>
                         <VoxelBadge tone="neutral">{c.group}</VoxelBadge>
@@ -296,13 +296,13 @@ export function ServicesPorts({
 
                   {/* Quick Inline Actions */}
                   <div
-                    className="flex items-center justify-between pt-2 border-t border-border-voxel/80"
+                    className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border-voxel/80"
                     onClick={(e) => e.stopPropagation()}
                   >
                     <span className="text-[11px] font-semibold text-ink-secondary">
                       Click card for Live Logs &amp; Env
                     </span>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       {!isRunning && (
                         <VoxelButton
                           size="sm"
@@ -350,10 +350,10 @@ export function ServicesPorts({
 
       {/* SECTION 2: Asymmetric Split — Manual LAN Monitors (7/12) + Auto Port Map (5/12) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <VoxelCard className="lg:col-span-7 voxel-enter space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Globe className="w-5 h-5 text-voxel-green" />
+        <VoxelCard className="lg:col-span-7 min-w-0 voxel-enter space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Globe className="w-5 h-5 text-voxel-green shrink-0" />
               <h2 className="text-lg font-extrabold text-ink">Manual LAN Monitors</h2>
             </div>
             <VoxelButton size="sm" variant="secondary" onClick={onOpenAddMonitor}>
@@ -378,7 +378,7 @@ export function ServicesPorts({
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-bold text-sm text-ink">{mon.name}</span>
+                        <span className="font-bold text-sm text-ink break-words">{mon.name}</span>
                         <VoxelBadge tone={statusTone} mono>
                           {mon.last_status.toUpperCase()}
                         </VoxelBadge>
@@ -387,13 +387,15 @@ export function ServicesPorts({
                         </VoxelBadge>
                         <VoxelBadge tone="neutral">{mon.group_name}</VoxelBadge>
                       </div>
-                      <div className="text-xs font-metric text-ink-secondary truncate mt-1">
+                      <div className="text-xs font-metric text-ink-secondary break-all mt-1">
                         {mon.target_url}
                       </div>
-                      <div className="text-[11px] font-metric text-ink-secondary mt-0.5">
-                        Latency: {mon.last_latency_ms !== null ? `${mon.last_latency_ms}ms` : "n/a"}{" "}
-                        &middot; Every {mon.interval_sec}s &middot; Checked{" "}
-                        {formatJakartaTime(mon.last_checked_at)}
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-metric text-ink-secondary mt-0.5">
+                        <span>
+                          Latency: {mon.last_latency_ms !== null ? `${mon.last_latency_ms}ms` : "n/a"}
+                        </span>
+                        <span>&middot; Every {mon.interval_sec}s</span>
+                        <span>&middot; Checked {formatJakartaTime(mon.last_checked_at)}</span>
                       </div>
                     </div>
 
@@ -433,10 +435,10 @@ export function ServicesPorts({
         </VoxelCard>
 
         {/* Auto Port Map */}
-        <VoxelCard className="lg:col-span-5 voxel-enter space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Network className="w-5 h-5 text-cube-blue" />
+        <VoxelCard className="lg:col-span-5 min-w-0 voxel-enter space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Network className="w-5 h-5 text-cube-blue shrink-0" />
               <h2 className="text-lg font-extrabold text-ink">Auto Port Map</h2>
             </div>
             <VoxelBadge tone="blue" mono>
@@ -451,8 +453,8 @@ export function ServicesPorts({
                   key={`${entry.port}-${entry.protocol}`}
                   className="px-3 py-2.5 flex items-center justify-between gap-2 bg-surface even:bg-surface-muted/35"
                 >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span className="font-metric font-bold text-sm text-ink">
                         :{entry.port}
                       </span>

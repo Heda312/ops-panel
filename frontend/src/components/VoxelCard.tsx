@@ -15,7 +15,7 @@ export function VoxelCard({
 }: VoxelCardProps) {
   return (
     <div
-      className={`${flat ? "voxel-card-flat" : "voxel-card"} ${padded ? "p-5" : ""} ${className}`}
+      className={`min-w-0 ${flat ? "voxel-card-flat" : "voxel-card"} ${padded ? "p-4 sm:p-5" : ""} ${className}`}
       {...rest}
     >
       {children}

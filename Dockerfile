@@ -20,9 +20,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Install git (for GitHub Ops local SHA & git pull) and curl (for container healthcheck)
+# Install git (GitHub Ops), curl (healthcheck), and openssh-client (restricted local host deploy)
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git curl ca-certificates tzdata \
+    && apt-get install -y --no-install-recommends git curl ca-certificates tzdata openssh-client \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Python backend dependencies

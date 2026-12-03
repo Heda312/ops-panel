@@ -30,7 +30,7 @@ class Settings(BaseSettings):
 
     vault_master_key: str = ""
     session_secret: str = ""
-    admin_username: str = "admin"
+    admin_username: str = "heda"
     admin_password: str = "changeme123"
 
     session_max_age_seconds: int = 60 * 60 * 24 * 7  # 7 days

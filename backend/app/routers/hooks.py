@@ -12,6 +12,7 @@ from app.database import get_session
 from app.models.tables import GitHubRepo, Task, TriggeredBy, TriggerType
 from app.security.vault import decrypt_secret
 from app.security.webhooks import verify_github_signature, verify_webhook_token
+from app.services import github_ops
 from app.services.task_engine import task_engine
 
 router = APIRouter(prefix="/api/hooks", tags=["hooks"])
@@ -77,17 +78,17 @@ async def github_webhook(
         session.add(repo)
         await session.commit()
 
-    if repo.deploy_task_id is None:
+    if repo.deploy_task_id is None and not repo.local_path and not repo.linked_container:
         return {
             "ok": True,
             "triggered": False,
-            "reason": "No deploy_task_id linked to this repository",
+            "reason": "No deploy_task_id, local_path, or linked_container configured on this repository",
         }
 
-    run = await task_engine.start_task_by_id(
-        repo.deploy_task_id,
+    run = await github_ops.pull_and_rebuild_repo(
+        session,
+        repo,
         triggered_by=TriggeredBy.webhook,
-        wait=False,
     )
     return {
         "ok": True,

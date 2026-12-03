@@ -315,14 +315,14 @@ export function Automations({
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <h1 className="text-2xl font-extrabold text-ink">Automations</h1>
           <p className="text-sm text-ink-secondary">
             Zero-hardcode dynamic tasks, GitHub auto-deploy &amp; Quick Issues, and execution audit
             history.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <VoxelButton size="sm" variant="secondary" onClick={onOpenAddRepo}>
             <GitBranch className="w-3.5 h-3.5" />
             Add Repo
@@ -337,10 +337,10 @@ export function Automations({
       {/* Live SSE Task Execution Console Banner */}
       {liveRun && (
         <VoxelCard className="voxel-enter space-y-2.5 border-cube-blue">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Terminal className="w-4 h-4 text-cube-blue" />
-              <span className="text-sm font-extrabold text-ink">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 flex-wrap min-w-0">
+              <Terminal className="w-4 h-4 text-cube-blue shrink-0" />
+              <span className="text-sm font-extrabold text-ink break-words">
                 Live Output: {liveRun.label} (#{liveRun.id})
               </span>
               <VoxelBadge
@@ -359,7 +359,7 @@ export function Automations({
             <button
               type="button"
               onClick={() => setLiveRun(null)}
-              className="p-1 rounded hover:bg-surface-muted text-ink-secondary"
+              className="p-1 rounded hover:bg-surface-muted text-ink-secondary shrink-0"
               aria-label="Close live output"
             >
               <X className="w-4 h-4" />
@@ -381,9 +381,9 @@ export function Automations({
 
       {/* SECTION 1: Dynamic Tasks */}
       <VoxelCard className="voxel-enter space-y-4">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Workflow className="w-5 h-5 text-voxel-green" />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 flex-wrap min-w-0">
+            <Workflow className="w-5 h-5 text-voxel-green shrink-0" />
             <h2 className="text-lg font-extrabold text-ink">Dynamic Task Engine</h2>
             <VoxelBadge tone="green" mono>
               {tasks.length}
@@ -405,12 +405,12 @@ export function Automations({
               return (
                 <div
                   key={task.id}
-                  className={`p-4 rounded-control border-[1.5px] border-border-voxel shadow-[0_2px_0_var(--shadow-voxel)] space-y-3 ${
+                  className={`min-w-0 p-4 rounded-control border-[1.5px] border-border-voxel shadow-[0_2px_0_var(--shadow-voxel)] space-y-3 ${
                     task.enabled ? "bg-surface" : "bg-surface-muted/45 opacity-80"
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <div className="font-extrabold text-sm text-ink truncate">{task.name}</div>
                       {task.description && (
                         <p className="text-xs text-ink-secondary truncate mt-0.5">
@@ -448,8 +448,8 @@ export function Automations({
                     </div>
                   )}
 
-                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-border-voxel/80">
-                    <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-secondary cursor-pointer">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border-voxel/80">
+                    <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-secondary cursor-pointer whitespace-nowrap">
                       <input
                         type="checkbox"
                         checked={task.enabled}
@@ -459,7 +459,7 @@ export function Automations({
                       />
                       {task.enabled ? "Enabled" : "Paused"}
                     </label>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <VoxelButton
                         size="sm"
                         variant="primary"
@@ -505,10 +505,10 @@ export function Automations({
 
       {/* SECTION 2: Asymmetric GitHub Ops (7/12 Repos & Actions + 5/12 Quick Issues) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <VoxelCard className="lg:col-span-7 voxel-enter space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <GitBranch className="w-5 h-5 text-cube-blue" />
+        <VoxelCard className="lg:col-span-7 min-w-0 voxel-enter space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <GitBranch className="w-5 h-5 text-cube-blue shrink-0" />
               <h2 className="text-lg font-extrabold text-ink">GitHub Repos &amp; Actions</h2>
             </div>
             <VoxelButton size="sm" variant="secondary" onClick={onOpenAddRepo}>
@@ -533,11 +533,11 @@ export function Automations({
                     }`}
                   >
                     <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <div className="font-extrabold font-metric text-sm text-ink truncate">
                           {repo.full_name}
                         </div>
-                        <div className="text-xs font-metric text-ink-secondary mt-0.5">
+                        <div className="text-xs font-metric text-ink-secondary break-words mt-0.5">
                           branch: {repo.branch}
                           {repo.linked_container ? ` · container: ${repo.linked_container}` : ""}
                         </div>
@@ -626,8 +626,8 @@ export function Automations({
               {/* Recent GitHub Actions for Selected Repo */}
               {selectedRepo && (
                 <div className="pt-3 border-t border-border-voxel space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-ink-secondary">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-ink-secondary min-w-0 truncate">
                       Recent Actions — {selectedRepo.full_name}
                     </h3>
                     <VoxelButton
@@ -649,9 +649,9 @@ export function Automations({
                           key={wf.id}
                           className="px-3 py-2 bg-surface flex items-center justify-between gap-2 text-xs"
                         >
-                          <div className="min-w-0">
+                          <div className="min-w-0 flex-1">
                             <div className="font-bold text-ink truncate">{wf.name}</div>
-                            <div className="font-metric text-[11px] text-ink-secondary">
+                            <div className="font-metric text-[11px] text-ink-secondary truncate">
                               {wf.head_branch} &middot; {wf.head_sha?.slice(0, 7)}
                             </div>
                           </div>
@@ -698,10 +698,10 @@ export function Automations({
         </VoxelCard>
 
         {/* Quick GitHub Issues Widget (Single Source of Truth) */}
-        <VoxelCard className="lg:col-span-5 voxel-enter space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <CircleDot className="w-5 h-5 text-voxel-green" />
+        <VoxelCard className="lg:col-span-5 min-w-0 voxel-enter space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <CircleDot className="w-5 h-5 text-voxel-green shrink-0" />
               <h2 className="text-lg font-extrabold text-ink">Quick GitHub Issues</h2>
             </div>
             {selectedRepo && (
@@ -757,18 +757,18 @@ export function Automations({
                       key={iss.number}
                       className="p-3 bg-surface flex items-start justify-between gap-2"
                     >
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <a
                           href={iss.html_url}
                           target="_blank"
                           rel="noreferrer"
-                          className="text-xs font-bold text-ink hover:text-cube-blue inline-flex items-center gap-1"
+                          className="text-xs font-bold text-ink hover:text-cube-blue inline-flex items-center gap-1 max-w-full min-w-0"
                         >
-                          <span className="font-metric text-ink-secondary">#{iss.number}</span>
+                          <span className="font-metric text-ink-secondary shrink-0">#{iss.number}</span>
                           <span className="truncate">{iss.title}</span>
                           <ExternalLink className="w-3 h-3 shrink-0" />
                         </a>
-                        <div className="text-[11px] font-metric text-ink-secondary mt-0.5">
+                        <div className="text-[11px] font-metric text-ink-secondary mt-0.5 break-words">
                           by @{iss.user} &middot; {formatJakartaTime(iss.created_at)}
                         </div>
                       </div>
@@ -778,6 +778,7 @@ export function Automations({
                         disabled={busyKey === `close-issue:${iss.number}`}
                         onClick={() => void handleCloseIssue(iss.number)}
                         title="Close issue"
+                        className="shrink-0"
                       >
                         <CheckCircle2 className="w-3 h-3" />
                         Close
@@ -829,7 +830,7 @@ export function Automations({
 
         {filteredRuns.length > 0 ? (
           <div className="overflow-x-auto border border-border-voxel rounded-control">
-            <table className="w-full text-left border-collapse text-xs">
+            <table className="w-full min-w-[640px] text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-surface-muted/80 text-ink-secondary font-bold border-b border-border-voxel">
                   <th className="py-2.5 px-3">Run</th>

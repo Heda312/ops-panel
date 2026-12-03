@@ -66,7 +66,7 @@ export function AppShell({
             </button>
 
             {/* Desktop 4-Menu Navigation */}
-            <nav className="hidden lg:flex items-center gap-1 ml-4" aria-label="Primary navigation">
+            <nav className="hidden xl:flex items-center gap-1 ml-4" aria-label="Primary navigation">
               {NAV_ITEMS.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
@@ -75,13 +75,13 @@ export function AppShell({
                     key={item.id}
                     type="button"
                     onClick={() => onSelectTab(item.id)}
-                    className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-control text-sm font-bold transition-transform ${
+                    className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-control text-sm font-bold whitespace-nowrap shrink-0 transition-transform ${
                       active
                         ? "bg-voxel-green-tint text-voxel-green-deep border border-[#B8E8CB] shadow-[0_2px_0_#B8E8CB]"
                         : "text-ink-secondary hover:text-ink hover:bg-surface-muted/70 border border-transparent"
                     }`}
                   >
-                    <Icon className="w-4 h-4" />
+                    <Icon className="w-4 h-4 shrink-0" />
                     <span>{item.label}</span>
                     {item.id === "connections" && pendingApprovalCount > 0 && (
                       <span className="ml-0.5 px-1.5 py-0.2 rounded-badge bg-sunny-amber text-surface font-metric text-[11px]">
@@ -131,9 +131,9 @@ export function AppShell({
           </div>
         </div>
 
-        {/* Mobile / Tablet 4-Menu Strip (zero horizontal overflow < 768px) */}
+        {/* Mobile / Tablet / Laptop 4-Menu Strip (zero horizontal overflow < 1280px) */}
         <nav
-          className="lg:hidden border-t border-border-voxel bg-surface px-2 py-1.5 grid grid-cols-4 gap-1"
+          className="xl:hidden border-t border-border-voxel bg-surface px-2 py-1.5 grid grid-cols-4 gap-1"
           aria-label="Mobile navigation"
         >
           {NAV_ITEMS.map((item) => {
@@ -144,16 +144,17 @@ export function AppShell({
                 key={item.id}
                 type="button"
                 onClick={() => onSelectTab(item.id)}
-                className={`relative flex flex-col items-center justify-center py-1.5 px-1 rounded-control text-[11px] font-bold transition-colors ${
+                className={`relative flex flex-col sm:flex-row items-center justify-center sm:gap-1.5 py-1.5 px-1 sm:px-2 rounded-control text-[11px] sm:text-xs font-bold transition-colors min-w-0 ${
                   active
                     ? "bg-voxel-green-tint text-voxel-green-deep border border-[#B8E8CB]"
                     : "text-ink-secondary hover:bg-surface-muted/60 border border-transparent"
                 }`}
               >
-                <Icon className="w-4 h-4 mb-0.5" />
-                <span className="truncate max-w-full">{item.shortLabel}</span>
+                <Icon className="w-4 h-4 mb-0.5 sm:mb-0 shrink-0" />
+                <span className="truncate max-w-full sm:hidden">{item.shortLabel}</span>
+                <span className="truncate max-w-full hidden sm:inline">{item.label}</span>
                 {item.id === "connections" && pendingApprovalCount > 0 && (
-                  <span className="absolute top-1 right-2 px-1 rounded-badge bg-sunny-amber text-surface font-metric text-[10px]">
+                  <span className="sm:static absolute top-1 right-1.5 px-1 rounded-badge bg-sunny-amber text-surface font-metric text-[10px]">
                     {pendingApprovalCount}
                   </span>
                 )}
@@ -164,7 +165,7 @@ export function AppShell({
       </header>
 
       {/* Centered Content Containment */}
-      <main className="flex-1 w-full max-w-[1280px] mx-auto px-4 sm:px-6 py-6">{children}</main>
+      <main className="flex-1 w-full max-w-[1280px] mx-auto px-4 sm:px-6 py-6 min-w-0">{children}</main>
 
       {/* Mobile Footer Sign Out */}
       <footer className="md:hidden border-t border-border-voxel bg-surface/80 px-4 py-3 flex items-center justify-between text-xs text-ink-secondary">

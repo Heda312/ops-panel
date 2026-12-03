@@ -5,6 +5,7 @@
 @layer base {
   html,
   body {
+    color-scheme: light;
     background-color: var(--bg-canvas);
     color: var(--text-primary);
     font-family: "Nunito", ui-sans-serif, system-ui, -apple-system, sans-serif;
@@ -30,103 +31,150 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Floating Voxel Card */
-.voxel-card {
-  background: var(--bg-surface);
-  border: 1.5px solid var(--border-voxel);
-  border-radius: var(--radius-card);
-  box-shadow: 0 4px 0 var(--shadow-voxel), 0 8px 20px rgba(74, 55, 40, 0.06);
-}
+@layer components {
+  /* Floating Voxel Card */
+  .voxel-card {
+    min-width: 0;
+    background: var(--bg-surface);
+    border: 1.5px solid var(--border-voxel);
+    border-radius: var(--radius-card);
+    box-shadow: 0 4px 0 var(--shadow-voxel), 0 8px 20px rgba(74, 55, 40, 0.06);
+  }
 
-.voxel-card-flat {
-  background: var(--bg-surface);
-  border: 1.5px solid var(--border-voxel);
-  border-radius: var(--radius-card);
-}
+  .voxel-card-flat {
+    min-width: 0;
+    background: var(--bg-surface);
+    border: 1.5px solid var(--border-voxel);
+    border-radius: var(--radius-card);
+  }
 
-/* Tactile Voxel Buttons */
-.voxel-btn-primary {
-  background: var(--green-primary);
-  color: #FFFDF9;
-  font-weight: 700;
-  border: 1.5px solid var(--green-deep);
-  border-radius: var(--radius-control);
-  box-shadow: 0 3px 0 var(--green-deep);
-  transition: transform 140ms ease, filter 140ms ease, box-shadow 140ms ease;
-}
+  /* Tactile Voxel Buttons */
+  .voxel-btn-primary {
+    background: var(--green-primary);
+    color: #FFFDF9;
+    font-weight: 700;
+    border: 1.5px solid var(--green-deep);
+    border-radius: var(--radius-control);
+    box-shadow: 0 3px 0 var(--green-deep);
+    transition: transform 140ms ease, filter 140ms ease, box-shadow 140ms ease;
+  }
 
-.voxel-btn-primary:hover:not(:disabled) {
-  transform: translateY(-1px);
-  filter: brightness(1.04);
-}
+  .voxel-btn-primary:hover:not(:disabled) {
+    transform: translateY(-1px);
+    filter: brightness(1.04);
+  }
 
-.voxel-btn-primary:active:not(:disabled) {
-  transform: translateY(2px);
-  box-shadow: 0 1px 0 var(--green-deep);
-}
+  .voxel-btn-primary:active:not(:disabled) {
+    transform: translateY(2px);
+    box-shadow: 0 1px 0 var(--green-deep);
+  }
 
-.voxel-btn-secondary {
-  background: var(--bg-surface);
-  color: var(--text-primary);
-  font-weight: 600;
-  border: 1.5px solid var(--border-voxel);
-  border-radius: var(--radius-control);
-  box-shadow: 0 2px 0 var(--shadow-voxel);
-  transition: transform 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
-}
+  .voxel-btn-secondary {
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font-weight: 600;
+    border: 1.5px solid var(--border-voxel);
+    border-radius: var(--radius-control);
+    box-shadow: 0 2px 0 var(--shadow-voxel);
+    transition: transform 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+  }
 
-.voxel-btn-secondary:hover:not(:disabled) {
-  transform: translateY(-1px);
-  background: var(--bg-surface-muted);
-}
+  .voxel-btn-secondary:hover:not(:disabled) {
+    transform: translateY(-1px);
+    background: var(--bg-surface-muted);
+  }
 
-.voxel-btn-secondary:active:not(:disabled) {
-  transform: translateY(2px);
-  box-shadow: 0 0 0 var(--shadow-voxel);
-}
+  .voxel-btn-secondary:active:not(:disabled) {
+    transform: translateY(2px);
+    box-shadow: 0 0 0 var(--shadow-voxel);
+  }
 
-.voxel-btn-danger {
-  background: var(--lava-coral);
-  color: #FFFDF9;
-  font-weight: 700;
-  border: 1.5px solid #C84E34;
-  border-radius: var(--radius-control);
-  box-shadow: 0 3px 0 #C84E34;
-  transition: transform 140ms ease, filter 140ms ease, box-shadow 140ms ease;
-}
+  .voxel-btn-danger {
+    background: var(--lava-coral);
+    color: #FFFDF9;
+    font-weight: 700;
+    border: 1.5px solid #C84E34;
+    border-radius: var(--radius-control);
+    box-shadow: 0 3px 0 #C84E34;
+    transition: transform 140ms ease, filter 140ms ease, box-shadow 140ms ease;
+  }
 
-.voxel-btn-danger:hover:not(:disabled) {
-  transform: translateY(-1px);
-  filter: brightness(1.04);
-}
+  .voxel-btn-danger:hover:not(:disabled) {
+    transform: translateY(-1px);
+    filter: brightness(1.04);
+  }
 
-.voxel-btn-danger:active:not(:disabled) {
-  transform: translateY(2px);
-  box-shadow: 0 1px 0 #C84E34;
-}
+  .voxel-btn-danger:active:not(:disabled) {
+    transform: translateY(2px);
+    box-shadow: 0 1px 0 #C84E34;
+  }
 
-/* Tactile Form Controls (No floating labels; always label above) */
-.voxel-input {
-  width: 100%;
-  background: var(--bg-surface);
-  color: var(--text-primary);
-  border: 1.5px solid var(--border-voxel);
-  border-radius: var(--radius-control);
-  padding: 0.5rem 0.75rem;
-  font-size: 0.9375rem;
-  line-height: 1.4;
-  outline: none;
-  transition: border-color 150ms ease, box-shadow 150ms ease;
-}
+  /* Tactile Form Controls (No floating labels; always label above) */
+  .voxel-input {
+    width: 100%;
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    border: 1.5px solid var(--border-voxel);
+    border-radius: var(--radius-control);
+    padding: 0.5rem 0.75rem;
+    font-size: 0.9375rem;
+    line-height: 1.4;
+    outline: none;
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+  }
 
-.voxel-input:focus {
-  border-color: var(--green-primary);
-  box-shadow: 0 0 0 3px rgba(67, 184, 105, 0.18);
-}
+  .voxel-input:focus {
+    border-color: var(--green-primary);
+    box-shadow: 0 0 0 3px rgba(67, 184, 105, 0.18);
+  }
 
-.voxel-input::placeholder {
-  color: var(--text-secondary);
-  opacity: 0.7;
+  .voxel-input::placeholder {
+    color: var(--text-secondary);
+    opacity: 0.7;
+  }
+
+  select.voxel-input,
+  select.voxel-input option {
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+  }
+
+  .voxel-skeleton {
+    position: relative;
+    overflow: hidden;
+    background-color: var(--bg-surface-muted);
+    border-radius: var(--radius-control);
+  }
+
+  .voxel-skeleton::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      90deg,
+      rgba(255, 253, 249, 0) 0%,
+      rgba(255, 253, 249, 0.55) 50%,
+      rgba(255, 253, 249, 0) 100%
+    );
+    animation: voxelShimmer 1.4s ease-in-out infinite;
+  }
+
+  /* Warm Log Console Surface (Deep cocoa ink, never pure black #000000) */
+  .voxel-console {
+    background: #2C2119;
+    color: #F4EFE6;
+    border: 1.5px solid #4A3728;
+    border-radius: var(--radius-control);
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Subtle dot-grid background texture on main canvas */
+  .voxel-canvas-bg {
+    background-color: var(--bg-canvas);
+    background-image: radial-gradient(rgba(122, 103, 86, 0.16) 1px, transparent 1px);
+    background-size: 20px 20px;
+  }
 }
 
 /* Motion Contract: transform & opacity only */
@@ -142,7 +190,7 @@
 }
 
 .voxel-enter {
-  animation: voxelFadeUp 360ms ease-out both;
+  animation: voxelFadeUp 360ms ease-out backwards;
 }
 
 /* Shimmer Block Skeleton (Replaces circular spinners) */
@@ -153,41 +201,4 @@
   100% {
     transform: translateX(100%);
   }
-}
-
-.voxel-skeleton {
-  position: relative;
-  overflow: hidden;
-  background-color: var(--bg-surface-muted);
-  border-radius: var(--radius-control);
-}
-
-.voxel-skeleton::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    90deg,
-    rgba(255, 253, 249, 0) 0%,
-    rgba(255, 253, 249, 0.55) 50%,
-    rgba(255, 253, 249, 0) 100%
-  );
-  animation: voxelShimmer 1.4s ease-in-out infinite;
-}
-
-/* Warm Log Console Surface (Deep cocoa ink, never pure black #000000) */
-.voxel-console {
-  background: #2C2119;
-  color: #F4EFE6;
-  border: 1.5px solid #4A3728;
-  border-radius: var(--radius-control);
-  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
-  font-variant-numeric: tabular-nums;
-}
-
-/* Subtle dot-grid background texture on main canvas */
-.voxel-canvas-bg {
-  background-color: var(--bg-canvas);
-  background-image: radial-gradient(rgba(122, 103, 86, 0.16) 1px, transparent 1px);
-  background-size: 20px 20px;
 }

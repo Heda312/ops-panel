@@ -207,7 +207,7 @@ export function ContainerDrawer({ container, onClose, onRefresh }: ContainerDraw
         </div>
 
         {/* 3 Drawer Tabs */}
-        <div className="px-5 pt-3 border-b border-border-voxel flex items-center gap-2 bg-surface">
+        <div className="px-5 pt-3 border-b border-border-voxel flex items-center gap-2 bg-surface overflow-x-auto whitespace-nowrap">
           {(
             [
               { id: "logs", label: "Live Logs" },
@@ -219,7 +219,7 @@ export function ContainerDrawer({ container, onClose, onRefresh }: ContainerDraw
               key={t.id}
               type="button"
               onClick={() => setTab(t.id)}
-              className={`px-3.5 py-2 text-sm font-bold border-b-2 transition-colors ${
+              className={`px-3.5 py-2 text-sm font-bold border-b-2 transition-colors shrink-0 ${
                 tab === t.id
                   ? "border-voxel-green text-voxel-green-deep"
                   : "border-transparent text-ink-secondary hover:text-ink"
@@ -255,7 +255,7 @@ export function ContainerDrawer({ container, onClose, onRefresh }: ContainerDraw
                 ))}
 
                 <div className="relative flex-1 min-w-[160px]">
-                  <Search className="w-3.5 h-3.5 text-ink-secondary absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <Search className="w-3.5 h-3.5 text-ink-secondary absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={searchQuery}
@@ -378,29 +378,29 @@ export function ContainerDrawer({ container, onClose, onRefresh }: ContainerDraw
 
                 {container.github_sync ? (
                   <div className="space-y-3 text-xs">
-                    <div className="grid grid-cols-2 gap-2 font-metric bg-surface-muted/60 p-3 rounded-control border border-border-voxel">
-                      <div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-metric bg-surface-muted/60 p-3 rounded-control border border-border-voxel">
+                      <div className="min-w-0">
                         <span className="text-ink-secondary block">Repository</span>
-                        <span className="font-bold text-ink">{container.github_sync.full_name}</span>
+                        <span className="font-bold text-ink break-all">{container.github_sync.full_name}</span>
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <span className="text-ink-secondary block">Branch</span>
-                        <span className="font-bold text-ink">{container.github_sync.branch}</span>
+                        <span className="font-bold text-ink break-all">{container.github_sync.branch}</span>
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <span className="text-ink-secondary block">Local SHA</span>
-                        <span className="text-ink">
+                        <span className="text-ink break-all">
                           {container.github_sync.last_local_sha?.slice(0, 8) ?? "n/a"}
                         </span>
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <span className="text-ink-secondary block">Remote SHA</span>
-                        <span className="text-ink">
+                        <span className="text-ink break-all">
                           {container.github_sync.last_remote_sha?.slice(0, 8) ?? "n/a"}
                         </span>
                       </div>
                     </div>
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-ink-secondary">
                         Synced: {formatJakartaTime(container.github_sync.last_synced_at)}
                       </span>
@@ -430,20 +430,20 @@ export function ContainerDrawer({ container, onClose, onRefresh }: ContainerDraw
               {inspectData && (
                 <div className="voxel-card-flat p-4 space-y-2 text-xs">
                   <h3 className="text-sm font-bold text-ink">Runtime Metadata</h3>
-                  <div className="grid grid-cols-2 gap-2 font-metric">
-                    <div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-metric">
+                    <div className="min-w-0">
                       <span className="text-ink-secondary block">Restart Policy</span>
-                      <span>{inspectData.restart_policy}</span>
+                      <span className="break-all">{inspectData.restart_policy}</span>
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <span className="text-ink-secondary block">Network Mode</span>
-                      <span>{inspectData.network_mode ?? "default"}</span>
+                      <span className="break-all">{inspectData.network_mode ?? "default"}</span>
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <span className="text-ink-secondary block">Started</span>
-                      <span>{formatJakartaTime(inspectData.started_at)}</span>
+                      <span className="break-all">{formatJakartaTime(inspectData.started_at)}</span>
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <span className="text-ink-secondary block">Exit Code</span>
                       <span>{inspectData.exit_code ?? 0}</span>
                     </div>
@@ -507,11 +507,11 @@ export function ContainerDrawer({ container, onClose, onRefresh }: ContainerDraw
                     {inspectData.env.map((item) => (
                       <div
                         key={item.key}
-                        className="px-3 py-2 flex items-start justify-between gap-3 text-xs font-metric bg-surface even:bg-surface-muted/35"
+                        className="px-3 py-2 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-1 sm:gap-3 text-xs font-metric bg-surface even:bg-surface-muted/35"
                       >
                         <span className="font-bold text-ink break-all">{item.key}</span>
                         <span
-                          className={`text-right break-all ${
+                          className={`sm:text-right break-all ${
                             item.masked ? "text-sunny-amber font-bold" : "text-ink-secondary"
                           }`}
                         >

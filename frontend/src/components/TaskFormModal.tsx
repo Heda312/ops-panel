@@ -6,6 +6,8 @@ import type { ConnectionItem, ContainerItem, TaskItem } from "../lib/types";
 import { useToast } from "./ToastProvider";
 import { VoxelBadge } from "./VoxelBadge";
 import { VoxelButton } from "./VoxelButton";
+import { VoxelCombobox } from "./VoxelCombobox";
+import { VoxelSelect } from "./VoxelSelect";
 
 interface TaskFormModalProps {
   open: boolean;
@@ -404,16 +406,15 @@ export function TaskFormModal({
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                   <div className="space-y-1">
                     <label className="block text-xs font-bold text-ink">Method</label>
-                    <select
+                    <VoxelSelect
                       value={httpMethod}
-                      onChange={(e) => setHttpMethod(e.target.value)}
-                      className="voxel-input font-metric text-xs"
-                    >
-                      <option value="GET">GET</option>
-                      <option value="POST">POST</option>
-                      <option value="PUT">PUT</option>
-                      <option value="DELETE">DELETE</option>
-                    </select>
+                      onChange={setHttpMethod}
+                      className="font-metric text-xs"
+                      options={["GET", "POST", "PUT", "DELETE"].map((m) => ({
+                        value: m,
+                        label: m,
+                      }))}
+                    />
                   </div>
                   <div className="sm:col-span-3 space-y-1">
                     <label className="block text-xs font-bold text-ink">Target URL</label>
@@ -430,18 +431,18 @@ export function TaskFormModal({
                   <label className="block text-xs font-bold text-ink">
                     Vault Secret Injection (optional)
                   </label>
-                  <select
+                  <VoxelSelect
                     value={httpConnId}
-                    onChange={(e) => setHttpConnId(e.target.value)}
-                    className="voxel-input text-xs"
-                  >
-                    <option value="">None</option>
-                    {connections.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} ({c.provider})
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setHttpConnId}
+                    className="text-xs"
+                    options={[
+                      { value: "", label: "None" },
+                      ...connections.map((c) => ({
+                        value: String(c.id),
+                        label: `${c.name} (${c.provider})`,
+                      })),
+                    ]}
+                  />
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1">
@@ -470,33 +471,32 @@ export function TaskFormModal({
               <div className="p-4 rounded-control bg-surface-muted/50 border border-border-voxel grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label className="block text-xs font-bold text-ink">Container Name</label>
-                  <input
+                  <VoxelCombobox
                     required
-                    list="discovered-containers-list"
                     value={dockerContainer}
-                    onChange={(e) => setDockerContainer(e.target.value)}
-                    className="voxel-input font-metric text-xs"
+                    onChange={setDockerContainer}
                     placeholder="Select or type container name"
+                    className="font-metric text-xs"
+                    emptyMessage="No discovered containers"
+                    options={containers.map((c) => ({
+                      value: c.name,
+                      label: c.name,
+                      meta: c.status,
+                    }))}
                   />
-                  <datalist id="discovered-containers-list">
-                    {containers.map((c) => (
-                      <option key={c.id} value={c.name} />
-                    ))}
-                  </datalist>
                 </div>
                 <div className="space-y-1">
                   <label className="block text-xs font-bold text-ink">Operation</label>
-                  <select
+                  <VoxelSelect
                     value={dockerOp}
-                    onChange={(e) =>
-                      setDockerOp(e.target.value as "restart" | "start" | "stop")
-                    }
-                    className="voxel-input font-metric text-xs"
-                  >
-                    <option value="restart">restart</option>
-                    <option value="start">start</option>
-                    <option value="stop">stop</option>
-                  </select>
+                    onChange={(v) => setDockerOp(v as "restart" | "start" | "stop")}
+                    className="font-metric text-xs"
+                    options={[
+                      { value: "restart", label: "restart" },
+                      { value: "start", label: "start" },
+                      { value: "stop", label: "stop" },
+                    ]}
+                  />
                 </div>
               </div>
             )}
@@ -505,20 +505,19 @@ export function TaskFormModal({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1">
                 <label className="block text-xs font-bold text-ink">Trigger Type</label>
-                <select
+                <VoxelSelect
                   value={triggerType}
-                  onChange={(e) =>
-                    setTriggerType(
-                      e.target.value as "manual" | "cron" | "webhook" | "system_event",
-                    )
+                  onChange={(v) =>
+                    setTriggerType(v as "manual" | "cron" | "webhook" | "system_event")
                   }
-                  className="voxel-input text-sm"
-                >
-                  <option value="manual">Manual</option>
-                  <option value="cron">Cron Schedule (Hot-Reload)</option>
-                  <option value="webhook">Inbound Webhook Token</option>
-                  <option value="system_event">System Event</option>
-                </select>
+                  className="text-sm"
+                  options={[
+                    { value: "manual", label: "Manual" },
+                    { value: "cron", label: "Cron Schedule (Hot-Reload)" },
+                    { value: "webhook", label: "Inbound Webhook Token" },
+                    { value: "system_event", label: "System Event" },
+                  ]}
+                />
               </div>
 
               {triggerType === "cron" && (
@@ -540,14 +539,15 @@ export function TaskFormModal({
                 <div className="grid grid-cols-2 gap-2">
                   <div className="space-y-1">
                     <label className="block text-xs font-bold text-ink">Event</label>
-                    <select
+                    <VoxelSelect
                       value={eventType}
-                      onChange={(e) => setEventType(e.target.value)}
-                      className="voxel-input text-xs"
-                    >
-                      <option value="disk_high">Disk High %</option>
-                      <option value="container_down">Container Down</option>
-                    </select>
+                      onChange={setEventType}
+                      className="text-xs"
+                      options={[
+                        { value: "disk_high", label: "Disk High %" },
+                        { value: "container_down", label: "Container Down" },
+                      ]}
+                    />
                   </div>
                   <div className="space-y-1">
                     <label className="block text-xs font-bold text-ink">Threshold %</label>
@@ -566,17 +566,16 @@ export function TaskFormModal({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
               <div className="space-y-2">
                 <label className="block text-xs font-bold text-ink">Notify On</label>
-                <select
+                <VoxelSelect
                   value={notifyOn}
-                  onChange={(e) =>
-                    setNotifyOn(e.target.value as "fail_only" | "always" | "never")
-                  }
-                  className="voxel-input text-xs"
-                >
-                  <option value="fail_only">Failures &amp; Timeouts Only</option>
-                  <option value="always">Always Notify</option>
-                  <option value="never">Never</option>
-                </select>
+                  onChange={(v) => setNotifyOn(v as "fail_only" | "always" | "never")}
+                  className="text-xs"
+                  options={[
+                    { value: "fail_only", label: "Failures & Timeouts Only" },
+                    { value: "always", label: "Always Notify" },
+                    { value: "never", label: "Never" },
+                  ]}
+                />
                 {connections.length > 0 && notifyOn !== "never" && (
                   <div className="flex flex-wrap gap-1.5 pt-1">
                     {connections

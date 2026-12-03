@@ -11,7 +11,7 @@ interface LoginProps {
 }
 
 export function Login({ onSuccess }: LoginProps) {
-  const [username, setUsername] = useState("admin");
+  const [username, setUsername] = useState("heda");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -33,7 +33,7 @@ export function Login({ onSuccess }: LoginProps) {
   return (
     <div className="min-h-[100dvh] voxel-canvas-bg flex items-center justify-center p-4">
       <div className="w-full max-w-md voxel-enter">
-        <VoxelCard className="p-6 sm:p-8 space-y-6">
+        <VoxelCard padded={false} className="p-6 sm:p-8 space-y-6">
           <div className="flex items-center justify-between gap-4">
             <div className="space-y-1">
               <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-voxel-green-deep bg-voxel-green-tint px-2.5 py-1 rounded-badge border border-[#B8E8CB]">
@@ -70,7 +70,7 @@ export function Login({ onSuccess }: LoginProps) {
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 className="voxel-input"
-                placeholder="admin"
+                placeholder="heda"
               />
             </div>
 

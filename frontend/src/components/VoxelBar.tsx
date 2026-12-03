@@ -37,9 +37,9 @@ export function VoxelBar({
 
   return (
     <div className="space-y-1.5">
-      <div className="flex items-baseline justify-between gap-2">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
         <span className="text-sm font-bold text-ink">{label}</span>
-        <div className="flex items-baseline gap-2">
+        <div className="flex items-baseline gap-2 shrink-0 ml-auto">
           {sublabel && <span className="text-xs text-ink-secondary font-metric">{sublabel}</span>}
           <span className="text-sm font-bold text-ink font-metric">{clamped.toFixed(1)}%</span>
         </div>

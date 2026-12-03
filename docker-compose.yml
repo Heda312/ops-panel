@@ -36,7 +36,7 @@ services:
       - DATABASE_URL=sqlite+aiosqlite:////data/panel.db
       - VAULT_MASTER_KEY=${VAULT_MASTER_KEY}
       - SESSION_SECRET=${SESSION_SECRET}
-      - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
+      - ADMIN_USERNAME=${ADMIN_USERNAME:-heda}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD}
       - COOKIE_SECURE=${COOKIE_SECURE:-false}
       - DISK_ALERT_THRESHOLD_PCT=${DISK_ALERT_THRESHOLD_PCT:-85}
@@ -44,5 +44,7 @@ services:
     volumes:
       - ./data:/data
       - ./scripts:/app/scripts
+      - /home/heda/.ssh/ops_panel_deploy_ed25519:/run/secrets/ops_deploy_key:ro
+      - /home/heda/.ssh/ops_panel_known_hosts:/run/secrets/ops_known_hosts:ro
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro

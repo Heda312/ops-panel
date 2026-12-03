@@ -375,6 +375,7 @@ class TaskEngine:
         notifier_connection_ids: list[int],
         notify_on: NotifyOn,
         triggered_by: TriggeredBy,
+        post_restart_container: str | None = None,
     ) -> TaskRun:
         """Execute task action, persist output tail (<=10KB), publish SSE done, and dispatch alerts."""
         t0 = time.perf_counter()
@@ -388,6 +389,16 @@ class TaskEngine:
                 run_status, exit_code, raw_output = await self._execute_docker(run_id, action_config)
             else:
                 run_status, exit_code, raw_output = RunStatus.failed, 1, f"Unknown action_type {action_type}"
+
+            if run_status == RunStatus.success and post_restart_container:
+                restart_status, restart_code, restart_out = await self._execute_docker(
+                    run_id,
+                    {"container_name": post_restart_container, "operation": "restart"},
+                )
+                raw_output = f"{raw_output}\n{restart_out}" if raw_output else restart_out
+                if restart_status != RunStatus.success:
+                    run_status = restart_status
+                    exit_code = restart_code
         except Exception as exc:
             run_status, exit_code, raw_output = RunStatus.failed, 1, f"Unhandled execution error: {exc}"
             self.hub.publish(run_id, {"type": "log", "line": raw_output})
@@ -492,6 +503,7 @@ class TaskEngine:
         action_config: dict[str, Any],
         triggered_by: TriggeredBy = TriggeredBy.user,
         wait: bool = False,
+        post_restart_container: str | None = None,
     ) -> TaskRun:
         """Start an ad-hoc execution (Test Run or Pull & Rebuild) with live SSE output streaming."""
         factory = get_session_factory()
@@ -516,6 +528,7 @@ class TaskEngine:
             notifier_connection_ids=[],
             notify_on=NotifyOn.never,
             triggered_by=triggered_by,
+            post_restart_container=post_restart_container,
         )
         if wait:
             return await coro

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +57,8 @@ async def _read_local_git_sha(local_path: str | None) -> str | None:
     try:
         proc = await asyncio.create_subprocess_exec(
             "git",
+            "-c",
+            f"safe.directory={repo_dir}",
             "rev-parse",
             "HEAD",
             cwd=str(repo_dir),
@@ -86,10 +89,18 @@ async def sync_github_repo(session: AsyncSession, repo: GitHubRepo) -> GitHubRep
             f"{GITHUB_API_BASE}/repos/{repo.full_name}/commits/{repo.branch}",
             headers=headers,
         )
-        if commit_resp.status_code == 200:
-            remote_sha = str(commit_resp.json().get("sha") or "")
-            if remote_sha:
-                repo.last_remote_sha = remote_sha
+        if commit_resp.status_code >= 400:
+            try:
+                detail = str(commit_resp.json().get("message") or commit_resp.text[:200])
+            except Exception:
+                detail = commit_resp.text[:200]
+            raise ValueError(
+                f"GitHub API error ({commit_resp.status_code}) for "
+                f"{repo.full_name}@{repo.branch}: {detail}"
+            )
+        remote_sha = str(commit_resp.json().get("sha") or "")
+        if remote_sha:
+            repo.last_remote_sha = remote_sha
 
         # 2) Compare local SHA -> remote SHA to determine behind_count
         if repo.last_local_sha and repo.last_remote_sha:
@@ -148,12 +159,16 @@ async def pull_and_rebuild_repo(
         return await task_engine.start_task_by_id(repo.deploy_task_id, triggered_by=triggered_by)
 
     if repo.local_path:
-        cmd = f"git pull origin {repo.branch}"
+        cmd = (
+            f"git -c safe.directory={shlex.quote(repo.local_path)} "
+            f"pull origin {shlex.quote(repo.branch)}"
+        )
         return await task_engine.start_ephemeral_run(
             action_label=f"Git Pull: {repo.full_name}",
             action_type=ActionType.shell,
             action_config={"command": cmd, "cwd": repo.local_path, "timeout_sec": 120},
             triggered_by=triggered_by,
+            post_restart_container=repo.linked_container or None,
         )
 
     if repo.linked_container:

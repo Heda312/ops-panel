@@ -118,8 +118,8 @@ def _serialize_container(container: Any, lan_ip: str) -> dict[str, Any]:
     status_str = str(state.get("Status") or container.status or "unknown").lower()
     exit_code = state.get("ExitCode")
 
-    image_tags = container.image.tags if getattr(container, "image", None) else []
-    image_name = image_tags[0] if image_tags else config.get("Image", "unknown")
+    raw_image = config.get("Image") or attrs.get("Image") or "unknown"
+    image_name = str(raw_image).strip() or "unknown"
 
     return {
         "id": container.short_id,

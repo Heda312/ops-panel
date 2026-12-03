@@ -4,6 +4,8 @@ import { api } from "../lib/api";
 import type { ConnectionItem, ConnectionProvider, ContainerItem, TaskItem } from "../lib/types";
 import { useToast } from "./ToastProvider";
 import { VoxelButton } from "./VoxelButton";
+import { VoxelCombobox } from "./VoxelCombobox";
+import { VoxelSelect } from "./VoxelSelect";
 
 export type QuickAddKind = "picker" | "monitor" | "repo" | "connection";
 
@@ -265,14 +267,15 @@ export function QuickAddModal({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="space-y-1">
                 <label className="block text-xs font-bold text-ink">Check Type</label>
-                <select
+                <VoxelSelect
                   value={monType}
-                  onChange={(e) => setMonType(e.target.value as "http" | "tcp")}
-                  className="voxel-input font-metric"
-                >
-                  <option value="http">HTTP</option>
-                  <option value="tcp">TCP</option>
-                </select>
+                  onChange={(v) => setMonType(v as "http" | "tcp")}
+                  className="font-metric text-xs"
+                  options={[
+                    { value: "http", label: "HTTP" },
+                    { value: "tcp", label: "TCP" },
+                  ]}
+                />
               </div>
               <div className="sm:col-span-2 space-y-1">
                 <label className="block text-xs font-bold text-ink">Target URL / host:port</label>
@@ -311,20 +314,21 @@ export function QuickAddModal({
               </div>
               <div className="space-y-1 col-span-2 sm:col-span-1">
                 <label className="block text-xs font-bold text-ink">Notify Via</label>
-                <select
+                <VoxelSelect
                   value={monNotifyId}
-                  onChange={(e) => setMonNotifyId(e.target.value)}
-                  className="voxel-input text-xs"
-                >
-                  <option value="">None</option>
-                  {connections
-                    .filter((c) => c.provider !== "github")
-                    .map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                </select>
+                  onChange={setMonNotifyId}
+                  className="text-xs"
+                  options={[
+                    { value: "", label: "None" },
+                    ...connections
+                      .filter((c) => c.provider !== "github")
+                      .map((c) => ({
+                        value: String(c.id),
+                        label: c.name,
+                        description: c.provider,
+                      })),
+                  ]}
+                />
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-2">
@@ -363,19 +367,32 @@ export function QuickAddModal({
             </div>
             <div className="space-y-1">
               <label className="block text-xs font-bold text-ink">GitHub Vault Connection</label>
-              <select
-                required
+              <VoxelSelect
                 value={repoConnId}
-                onChange={(e) => setRepoConnId(e.target.value)}
-                className="voxel-input text-xs"
-              >
-                <option value="">Select GitHub token...</option>
-                {githubConns.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
+                onChange={setRepoConnId}
+                placeholder="Select GitHub token..."
+                emptyMessage="No GitHub token saved in Vault yet"
+                className="text-xs"
+                options={githubConns.map((c) => ({
+                  value: String(c.id),
+                  label: c.name,
+                }))}
+              />
+              {githubConns.length === 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-ink-secondary">
+                  <span>No GitHub connection in Vault yet.</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConnProvider("github");
+                      setKind("connection");
+                    }}
+                    className="text-xs font-bold text-cube-blue hover:underline"
+                  >
+                    Add GitHub Connection
+                  </button>
+                </div>
+              )}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
@@ -389,35 +406,36 @@ export function QuickAddModal({
               </div>
               <div className="space-y-1">
                 <label className="block text-xs font-bold text-ink">Linked Container</label>
-                <input
-                  list="qa-containers-list"
+                <VoxelCombobox
                   value={repoContainer}
-                  onChange={(e) => setRepoContainer(e.target.value)}
-                  className="voxel-input font-metric text-xs"
+                  onChange={setRepoContainer}
                   placeholder="Optional container name"
+                  className="font-metric text-xs"
+                  emptyMessage="No discovered containers"
+                  options={containers.map((c) => ({
+                    value: c.name,
+                    label: c.name,
+                    meta: c.status,
+                  }))}
                 />
-                <datalist id="qa-containers-list">
-                  {containers.map((c) => (
-                    <option key={c.id} value={c.name} />
-                  ))}
-                </datalist>
               </div>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
                 <label className="block text-xs font-bold text-ink">Deploy Task (optional)</label>
-                <select
+                <VoxelSelect
                   value={repoDeployTaskId}
-                  onChange={(e) => setRepoDeployTaskId(e.target.value)}
-                  className="voxel-input text-xs"
-                >
-                  <option value="">None</option>
-                  {tasks.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setRepoDeployTaskId}
+                  className="text-xs"
+                  options={[
+                    { value: "", label: "None (use git pull / container restart)" },
+                    ...tasks.map((t) => ({
+                      value: String(t.id),
+                      label: t.name,
+                      description: `${t.action_type} · ${t.trigger_type}`,
+                    })),
+                  ]}
+                />
               </div>
               <div className="space-y-1">
                 <label className="block text-xs font-bold text-ink">
@@ -458,17 +476,26 @@ export function QuickAddModal({
               </div>
               <div className="space-y-1">
                 <label className="block text-xs font-bold text-ink">Provider</label>
-                <select
+                <VoxelSelect
                   value={connProvider}
-                  onChange={(e) => setConnProvider(e.target.value as ConnectionProvider)}
-                  className="voxel-input font-metric text-xs"
-                >
-                  <option value="telegram">telegram</option>
-                  <option value="discord">discord</option>
-                  <option value="github">github</option>
-                  <option value="hermes_webhook">hermes_webhook</option>
-                  <option value="generic_http">generic_http</option>
-                </select>
+                  onChange={(v) => setConnProvider(v as ConnectionProvider)}
+                  className="font-metric text-xs"
+                  options={[
+                    { value: "telegram", label: "telegram", description: "Bot token + chat ID alerts" },
+                    { value: "discord", label: "discord", description: "Discord webhook alerts" },
+                    { value: "github", label: "github", description: "PAT for repo sync, Actions & Issues" },
+                    {
+                      value: "hermes_webhook",
+                      label: "hermes_webhook",
+                      description: "Outbound JSON alerts to Hermes Agent",
+                    },
+                    {
+                      value: "generic_http",
+                      label: "generic_http",
+                      description: "Custom HTTP endpoint & token",
+                    },
+                  ]}
+                />
               </div>
             </div>
 

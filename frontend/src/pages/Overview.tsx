@@ -148,19 +148,19 @@ export function Overview({
             : "bg-lava-coral-tint border-[#F6BEB1] text-[#B83D22]"
         }`}
       >
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
           {allHealthy ? (
             <CheckCircle2 className="w-5 h-5 shrink-0" />
           ) : (
             <AlertTriangle className="w-5 h-5 shrink-0" />
           )}
-          <div className="text-sm font-bold">
+          <div className="text-sm font-bold min-w-0 break-words">
             {allHealthy
               ? "All systems nominal on Linux host"
               : `${incidentCount} active incident${incidentCount > 1 ? "s" : ""} detected across containers or LAN monitors`}
           </div>
         </div>
-        <div className="flex items-center gap-2 text-xs font-metric">
+        <div className="flex flex-wrap items-center gap-2 text-xs font-metric shrink-0">
           <VoxelBadge tone={sseConnected ? "green" : "amber"} mono>
             <Radio className="w-3 h-3" />
             {sseConnected ? "SSE Live 2s" : "Reconnecting"}
@@ -175,12 +175,12 @@ export function Overview({
       {/* Asymmetric 8/12 + 4/12 Bento Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* LEFT COLUMN (8/12): Server Island Telemetry + Active Services */}
-        <div className="lg:col-span-8 space-y-6">
+        <div className="lg:col-span-8 min-w-0 space-y-6">
           <VoxelCard className="voxel-enter space-y-5">
             <div className="flex flex-wrap items-start justify-between gap-4">
-              <div className="flex items-center gap-4 min-w-0">
-                <VoxelServerSvg healthy={allHealthy} className="w-20 h-20 shrink-0" />
-                <div className="min-w-0">
+              <div className="flex items-start sm:items-center gap-3.5 sm:gap-4 min-w-0 flex-1">
+                <VoxelServerSvg healthy={allHealthy} className="w-14 h-14 sm:w-20 sm:h-20 shrink-0" />
+                <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2 flex-wrap">
                     <h1 className="text-xl font-extrabold text-ink truncate">
                       {metrics?.hostname ?? "Linux Server"}
@@ -189,20 +189,20 @@ export function Overview({
                       {overview?.lan_ip ?? "192.168.1.6"}
                     </VoxelBadge>
                   </div>
-                  <p className="text-xs text-ink-secondary font-metric mt-0.5 truncate">
+                  <p className="text-xs text-ink-secondary font-metric mt-0.5 break-words">
                     {metrics?.platform ?? "Linux"} &middot; TZ {overview?.timezone ?? "Asia/Jakarta"}
                   </p>
-                  <div className="flex flex-wrap items-center gap-3 mt-2 text-xs font-metric text-ink-secondary">
-                    <span className="inline-flex items-center gap-1">
-                      <Clock className="w-3.5 h-3.5 text-voxel-green" />
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 mt-2 text-xs font-metric text-ink-secondary">
+                    <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                      <Clock className="w-3.5 h-3.5 text-voxel-green shrink-0" />
                       Up {formatUptime(metrics?.uptime_sec ?? 0)}
                     </span>
-                    <span className="inline-flex items-center gap-1">
-                      <Cpu className="w-3.5 h-3.5 text-cube-blue" />
+                    <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                      <Cpu className="w-3.5 h-3.5 text-cube-blue shrink-0" />
                       Load {(metrics?.load_avg ?? [0, 0, 0]).join(" / ")}
                     </span>
-                    <span className="inline-flex items-center gap-1">
-                      <Thermometer className="w-3.5 h-3.5 text-sunny-amber" />
+                    <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                      <Thermometer className="w-3.5 h-3.5 text-sunny-amber shrink-0" />
                       {metrics?.temp_c !== null && metrics?.temp_c !== undefined
                         ? `${metrics.temp_c.toFixed(1)} °C`
                         : "Temp N/A"}
@@ -212,7 +212,7 @@ export function Overview({
               </div>
 
               {/* Network RX/TX Mini Voxel Block */}
-              <div className="bg-surface-muted/70 border border-border-voxel rounded-control px-3.5 py-2.5 font-metric text-xs space-y-1 shrink-0">
+              <div className="w-full sm:w-auto sm:min-w-[152px] bg-surface-muted/70 border border-border-voxel rounded-control px-3.5 py-2.5 font-metric text-xs space-y-1 shrink-0">
                 <div className="flex items-center justify-between gap-4">
                   <span className="inline-flex items-center gap-1 text-voxel-green-deep font-bold">
                     <ArrowDown className="w-3.5 h-3.5" /> RX
@@ -265,7 +265,7 @@ export function Overview({
                   {metrics.cpu_per_core.map((pct, idx) => (
                     <div
                       key={idx}
-                      className="px-2 py-1 rounded-badge bg-surface-muted/70 border border-border-voxel text-[11px] font-metric text-ink"
+                      className="min-w-[68px] text-center px-2 py-1 rounded-badge bg-surface-muted/70 border border-border-voxel text-[11px] font-metric text-ink"
                     >
                       C{idx}: <span className="font-bold">{pct.toFixed(0)}%</span>
                     </div>
@@ -278,8 +278,8 @@ export function Overview({
           {/* Active Services Card */}
           <VoxelCard className="voxel-enter space-y-4">
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-2">
-                <Box className="w-5 h-5 text-cube-blue" />
+              <div className="flex items-center gap-2 flex-wrap min-w-0">
+                <Box className="w-5 h-5 text-cube-blue shrink-0" />
                 <h2 className="text-base font-extrabold text-ink">Active Services</h2>
                 <VoxelBadge tone="green" mono>
                   {overview?.containers.running ?? 0}/{overview?.containers.total ?? 0} running
@@ -294,7 +294,7 @@ export function Overview({
             </div>
 
             {!overview?.docker_available && (
-              <div className="p-3.5 rounded-control bg-sunny-amber-tint border border-[#F5D49B] text-xs font-semibold text-[#8A5605]">
+              <div className="p-3.5 rounded-control bg-sunny-amber-tint border border-[#F5D49B] text-xs font-semibold text-[#8A5605] break-words [overflow-wrap:anywhere]">
                 Docker socket proxy is currently unreachable. Host metrics and LAN monitors remain
                 active.
               </div>
@@ -317,10 +317,10 @@ export function Overview({
                           onSelectContainer(c);
                         }
                       }}
-                      className="p-3.5 rounded-control border-[1.5px] border-border-voxel bg-surface hover:bg-canvas/70 transition-transform hover:-translate-y-0.5 cursor-pointer space-y-2 shadow-[0_2px_0_var(--shadow-voxel)]"
+                      className="min-w-0 p-3.5 rounded-control border-[1.5px] border-border-voxel bg-surface hover:bg-canvas/70 transition-transform hover:-translate-y-0.5 cursor-pointer space-y-2 shadow-[0_2px_0_var(--shadow-voxel)]"
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <div className="font-bold text-sm text-ink truncate">
                             {c.display_name}
                           </div>
@@ -333,7 +333,7 @@ export function Overview({
                         </VoxelBadge>
                       </div>
                       <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-1.5 flex-wrap">
+                        <div className="flex items-center gap-1.5 flex-wrap min-w-0 max-w-full">
                           {c.github_sync && c.github_sync.behind_count > 0 && (
                             <VoxelBadge tone="amber" mono>
                               Behind {c.github_sync.behind_count}
@@ -345,10 +345,10 @@ export function Overview({
                               target="_blank"
                               rel="noreferrer"
                               onClick={(e) => e.stopPropagation()}
-                              className="inline-flex items-center gap-1 text-[11px] font-metric font-semibold text-cube-blue hover:underline"
+                              className="inline-flex items-center gap-1 text-[11px] font-metric font-semibold text-cube-blue hover:underline truncate max-w-full"
                             >
-                              {firstUrl.replace("http://", "")}
-                              <ExternalLink className="w-3 h-3" />
+                              <span className="truncate">{firstUrl.replace("http://", "")}</span>
+                              <ExternalLink className="w-3 h-3 shrink-0" />
                             </a>
                           )}
                         </div>
@@ -370,12 +370,12 @@ export function Overview({
         </div>
 
         {/* RIGHT COLUMN (4/12): Pending Approvals + GitHub Sync Alerts + Recent Activity */}
-        <div className="lg:col-span-4 space-y-6">
+        <div className="lg:col-span-4 min-w-0 space-y-6">
           {/* Tier 3 Approvals */}
           <VoxelCard className="voxel-enter space-y-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-extrabold text-ink inline-flex items-center gap-1.5">
-                <ShieldAlert className="w-4 h-4 text-sunny-amber" />
+                <ShieldAlert className="w-4 h-4 text-sunny-amber shrink-0" />
                 Pending Approvals
               </h2>
               <VoxelBadge
@@ -393,16 +393,16 @@ export function Overview({
                     key={req.id}
                     className="p-3 rounded-control bg-sunny-amber-tint/70 border border-[#F5D49B] space-y-2"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-ink font-metric">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-ink font-metric min-w-0 flex-1 truncate">
                         {req.action_type}
                       </span>
-                      <span className="text-[11px] font-metric text-ink-secondary">
+                      <span className="text-[11px] font-metric text-ink-secondary shrink-0">
                         by {req.requested_by}
                       </span>
                     </div>
-                    {req.reason && <p className="text-xs text-ink-secondary">{req.reason}</p>}
-                    <div className="flex items-center gap-2 pt-1">
+                    {req.reason && <p className="text-xs text-ink-secondary break-words">{req.reason}</p>}
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
                       <VoxelButton
                         size="sm"
                         variant="primary"
@@ -431,9 +431,9 @@ export function Overview({
 
           {/* GitHub Sync Alerts */}
           <VoxelCard className="voxel-enter space-y-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-extrabold text-ink inline-flex items-center gap-1.5">
-                <GitBranch className="w-4 h-4 text-cube-blue" />
+                <GitBranch className="w-4 h-4 text-cube-blue shrink-0" />
                 GitHub Sync Status
               </h2>
               <VoxelBadge
@@ -452,7 +452,7 @@ export function Overview({
                     className="p-3 rounded-control bg-surface-muted/60 border border-border-voxel space-y-2"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold font-metric text-ink truncate">
+                      <span className="text-xs font-bold font-metric text-ink min-w-0 flex-1 truncate">
                         {repo.full_name}
                       </span>
                       <VoxelBadge tone="amber" mono>
@@ -483,15 +483,15 @@ export function Overview({
 
           {/* Recent Agent & Task Activity */}
           <VoxelCard className="voxel-enter space-y-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-extrabold text-ink inline-flex items-center gap-1.5">
-                <Bot className="w-4 h-4 text-voxel-green" />
+                <Bot className="w-4 h-4 text-voxel-green shrink-0" />
                 Recent Activity
               </h2>
               <button
                 type="button"
                 onClick={() => onNavigate("automations")}
-                className="text-xs font-bold text-cube-blue hover:underline"
+                className="text-xs font-bold text-cube-blue hover:underline shrink-0"
               >
                 Audit Log
               </button>
@@ -509,14 +509,14 @@ export function Overview({
                   return (
                     <div key={run.id} className="py-2.5 first:pt-0 last:pb-0 space-y-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-ink truncate">
+                        <span className="text-xs font-bold text-ink min-w-0 flex-1 truncate">
                           {run.action_label}
                         </span>
                         <VoxelBadge tone={tone} mono>
                           {run.status}
                         </VoxelBadge>
                       </div>
-                      <div className="flex items-center justify-between gap-2 text-[11px] font-metric text-ink-secondary">
+                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] font-metric text-ink-secondary">
                         <span>{run.triggered_by}</span>
                         <span>{formatJakartaTime(run.started_at)}</span>
                       </div>

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -14,6 +17,26 @@ from app.config import get_settings
 from app.database import get_session_factory
 from app.models.tables import Connection, ConnectionProvider, Monitor
 from app.security.vault import decrypt_dict
+
+
+def _build_hermes_webhook_request(
+    payload: dict[str, Any],
+    secret: str,
+) -> tuple[bytes, dict[str, str]]:
+    """Serialize Hermes webhook JSON and attach HMAC-SHA256 V2 + Bearer headers."""
+    raw_body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    headers: dict[str, str] = {"Content-Type": "application/json"}
+    if secret:
+        timestamp = str(int(time.time()))
+        signature = hmac.new(
+            secret.encode("utf-8"),
+            f"{timestamp}.".encode("utf-8") + raw_body,
+            hashlib.sha256,
+        ).hexdigest()
+        headers["X-Webhook-Timestamp"] = timestamp
+        headers["X-Webhook-Signature-V2"] = signature
+        headers["Authorization"] = f"Bearer {secret}"
+    return raw_body, headers
 
 
 def extract_error_tail_lines(raw_text: str, max_lines: int = 15) -> list[str]:
@@ -111,19 +134,18 @@ async def test_connection_entry(conn: Connection) -> dict[str, Any]:
                 webhook_url = str(config.get("webhook_url") or config.get("url") or "").strip()
                 if not webhook_url:
                     return {"ok": False, "message": "Missing Hermes webhook_url"}
-                headers: dict[str, str] = {"Content-Type": "application/json"}
                 secret = str(config.get("token") or config.get("secret") or "").strip()
-                if secret:
-                    headers["Authorization"] = f"Bearer {secret}"
+                test_payload = {
+                    "event": "connection_test",
+                    "source": "ops-panel",
+                    "lan_ip": get_settings().lan_ip,
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                }
+                raw_body, headers = _build_hermes_webhook_request(test_payload, secret)
                 resp = await client.post(
                     webhook_url,
                     headers=headers,
-                    json={
-                        "event": "connection_test",
-                        "source": "ops-panel",
-                        "lan_ip": get_settings().lan_ip,
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                    },
+                    content=raw_body,
                 )
                 latency = int((time.perf_counter() - t0) * 1000)
                 if 200 <= resp.status_code < 300:
@@ -231,13 +253,26 @@ async def _send_to_connection(
                 )
                 return 200 <= resp.status_code < 300
 
-            if conn.provider in (ConnectionProvider.hermes_webhook, ConnectionProvider.generic_http):
+            if conn.provider == ConnectionProvider.hermes_webhook:
                 url = str(
                     config.get("webhook_url") or config.get("url") or config.get("base_url") or ""
                 ).strip()
                 if not url:
                     return False
-                headers: dict[str, str] = {"Content-Type": "application/json"}
+                secret = str(
+                    config.get("token") or config.get("secret") or config.get("api_key") or ""
+                ).strip()
+                raw_body, headers = _build_hermes_webhook_request(payload_json, secret)
+                resp = await client.post(url, headers=headers, content=raw_body)
+                return 200 <= resp.status_code < 300
+
+            if conn.provider == ConnectionProvider.generic_http:
+                url = str(
+                    config.get("webhook_url") or config.get("url") or config.get("base_url") or ""
+                ).strip()
+                if not url:
+                    return False
+                headers = {"Content-Type": "application/json"}
                 secret = str(
                     config.get("token") or config.get("secret") or config.get("api_key") or ""
                 ).strip()

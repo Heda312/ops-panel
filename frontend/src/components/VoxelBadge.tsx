@@ -25,7 +25,7 @@ export function VoxelBadge({
 }: VoxelBadgeProps) {
   return (
     <span
-      className={`inline-flex items-center gap-1 px-2 py-0.5 text-xs font-semibold border rounded-badge ${
+      className={`inline-flex items-center gap-1 px-2 py-0.5 text-xs font-semibold border rounded-badge shrink-0 whitespace-nowrap ${
         mono ? "font-metric" : ""
       } ${TONE_CLASSES[tone]} ${className}`}
     >

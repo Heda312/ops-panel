@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
+import json
 import sys
 from unittest.mock import AsyncMock, patch
 
@@ -201,13 +204,13 @@ async def test_agent_three_tier_permission_gate_and_approvals(
 
 @pytest.mark.asyncio
 async def test_proactive_alert_push_to_hermes_webhook(authed_client: AsyncClient) -> None:
-    """Notifier dispatches structured JSON alert with error tail to hermes_webhook connections."""
+    """Notifier dispatches HMAC-SHA256 V2 signed JSON alert with error tail to hermes_webhook."""
     await authed_client.post(
         "/api/connections",
         json={
             "name": "Hermes Incident Receiver",
             "provider": "hermes_webhook",
-            "config": {"webhook_url": "http://192.168.1.6:9000/hooks/ops", "token": "hermes-sec"},
+            "config": {"webhook_url": "http://172.30.0.2:8644/webhooks/ops-panel", "token": "hermes-sec"},
         },
     )
 
@@ -228,7 +231,63 @@ async def test_proactive_alert_push_to_hermes_webhook(authed_client: AsyncClient
         assert delivered == 1
         assert mock_post.await_count == 1
         call_kwargs = mock_post.await_args.kwargs
-        sent_json = call_kwargs["json"]
+        raw_body = call_kwargs["content"]
+        assert isinstance(raw_body, bytes)
+        sent_json = json.loads(raw_body.decode("utf-8"))
         assert sent_json["event"] == "container_incident"
         assert len(sent_json["error_tail_lines"]) == 15
-        assert call_kwargs["headers"]["Authorization"] == "Bearer hermes-sec"
+
+        headers = call_kwargs["headers"]
+        ts = headers["X-Webhook-Timestamp"]
+        assert ts.isdigit()
+        expected_sig = hmac.new(
+            b"hermes-sec",
+            f"{ts}.".encode("utf-8") + raw_body,
+            hashlib.sha256,
+        ).hexdigest()
+        assert headers["X-Webhook-Signature-V2"] == expected_sig
+        assert headers["Authorization"] == "Bearer hermes-sec"
+
+
+@pytest.mark.asyncio
+async def test_hermes_webhook_connection_test_signs_hmac_v2(authed_client: AsyncClient) -> None:
+    """POST /api/connections/{id}/test signs hermes_webhook probes with Hermes HMAC V2 headers."""
+    created = await authed_client.post(
+        "/api/connections",
+        json={
+            "name": "Hermes Live Route",
+            "provider": "hermes_webhook",
+            "config": {
+                "webhook_url": "http://172.30.0.2:8644/webhooks/ops-panel",
+                "token": "route-secret-xyz",
+            },
+        },
+    )
+    assert created.status_code == 201
+    conn_id = created.json()["id"]
+
+    mock_resp = AsyncMock()
+    mock_resp.status_code = 200
+    fake_client = AsyncMock()
+    fake_client.post = AsyncMock(return_value=mock_resp)
+    fake_cm = AsyncMock()
+    fake_cm.__aenter__ = AsyncMock(return_value=fake_client)
+    fake_cm.__aexit__ = AsyncMock(return_value=False)
+
+    with patch("app.services.notifier.httpx.AsyncClient", return_value=fake_cm):
+        res = await authed_client.post(f"/api/connections/{conn_id}/test")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["ok"] is True
+
+        call_kwargs = fake_client.post.await_args.kwargs
+        raw_body = call_kwargs["content"]
+        headers = call_kwargs["headers"]
+        ts = headers["X-Webhook-Timestamp"]
+        expected_sig = hmac.new(
+            b"route-secret-xyz",
+            f"{ts}.".encode("utf-8") + raw_body,
+            hashlib.sha256,
+        ).hexdigest()
+        assert headers["X-Webhook-Signature-V2"] == expected_sig
+        assert json.loads(raw_body.decode("utf-8"))["event"] == "connection_test"

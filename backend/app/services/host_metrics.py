@@ -30,50 +30,175 @@ class HostMetricsCollector:
         except Exception:
             pass
 
-    def _read_cpu_temp_c(self) -> float | None:
-        """Read host CPU temperature from HOST_SYS/class/thermal or psutil sensors."""
-        host_sys = os.getenv("HOST_SYS", "/sys")
-        thermal_dir = Path(host_sys) / "class" / "thermal"
-        temps: list[float] = []
-        if thermal_dir.is_dir():
+    @staticmethod
+    def _parse_temp_celsius(raw: str) -> float | None:
+        """Parse sysfs temperature string (millidegrees or degrees) into valid Celsius."""
+        try:
+            val = float(raw.strip())
+        except ValueError:
+            return None
+        celsius = val / 1000.0 if val > 200 else val
+        if 0.0 < celsius < 130.0:
+            return celsius
+        return None
+
+    def _read_hwmon_cpu_temp(self, host_sys: Path) -> float | None:
+        """Read CPU temperature from HOST_SYS/class/hwmon CPU drivers (coretemp, k10temp, etc.)."""
+        hwmon_dir = host_sys / "class" / "hwmon"
+        if not hwmon_dir.is_dir():
+            return None
+
+        cpu_drivers = {"coretemp", "k10temp", "zenpower", "cpu_thermal", "soc_thermal", "fam15h_power"}
+        package_temps: list[float] = []
+        all_cpu_temps: list[float] = []
+
+        try:
+            hwmon_entries = sorted(hwmon_dir.glob("hwmon*"))
+        except OSError:
+            return None
+
+        for hwmon in hwmon_entries:
+            name_file = hwmon / "name"
             try:
-                for zone in sorted(thermal_dir.glob("thermal_zone*")):
-                    temp_file = zone / "temp"
-                    if not temp_file.is_file():
-                        continue
-                    try:
-                        raw = temp_file.read_text(encoding="utf-8").strip()
-                        val = float(raw)
-                        celsius = val / 1000.0 if val > 200 else val
-                        if 0.0 < celsius < 130.0:
-                            type_file = zone / "type"
-                            zone_type = (
-                                type_file.read_text(encoding="utf-8").strip().lower()
-                                if type_file.is_file()
-                                else ""
-                            )
-                            if any(
-                                k in zone_type
-                                for k in ("x86_pkg", "cpu", "core", "k10temp", "acpitz", "soc")
-                            ):
-                                return round(celsius, 1)
-                            temps.append(celsius)
-                    except (OSError, ValueError):
-                        continue
+                driver_name = (
+                    name_file.read_text(encoding="utf-8").strip().lower()
+                    if name_file.is_file()
+                    else ""
+                )
             except OSError:
-                pass
-        if temps:
-            return round(max(temps), 1)
+                continue
+            if driver_name not in cpu_drivers:
+                continue
+
+            try:
+                temp_inputs = sorted(hwmon.glob("temp*_input"))
+            except OSError:
+                continue
+
+            for temp_file in temp_inputs:
+                try:
+                    celsius = self._parse_temp_celsius(temp_file.read_text(encoding="utf-8"))
+                except OSError:
+                    continue
+                if celsius is None:
+                    continue
+
+                label_name = temp_file.name.replace("_input", "_label")
+                label_file = hwmon / label_name
+                label = ""
+                try:
+                    if label_file.is_file():
+                        label = label_file.read_text(encoding="utf-8").strip().lower()
+                except OSError:
+                    pass
+
+                if any(k in label for k in ("package", "tctl", "tdie", "cpu")):
+                    package_temps.append(celsius)
+                else:
+                    all_cpu_temps.append(celsius)
+
+        if package_temps:
+            return round(max(package_temps), 1)
+        if all_cpu_temps:
+            return round(max(all_cpu_temps), 1)
+        return None
+
+    def _read_thermal_zone_temp(self, host_sys: Path) -> float | None:
+        """Read temperature from HOST_SYS/class/thermal prioritizing CPU zones over acpitz."""
+        thermal_dir = host_sys / "class" / "thermal"
+        if not thermal_dir.is_dir():
+            return None
+
+        cpu_zone_temps: list[float] = []
+        acpi_temps: list[float] = []
+        other_temps: list[float] = []
+        cpu_zone_keywords = (
+            "x86_pkg",
+            "coretemp",
+            "k10temp",
+            "cpu_thermal",
+            "cpu-thermal",
+            "soc_thermal",
+            "soc-thermal",
+            "tcpu",
+            "cpu",
+        )
+
+        try:
+            zones = sorted(thermal_dir.glob("thermal_zone*"))
+        except OSError:
+            return None
+
+        for zone in zones:
+            temp_file = zone / "temp"
+            if not temp_file.is_file():
+                continue
+            try:
+                celsius = self._parse_temp_celsius(temp_file.read_text(encoding="utf-8"))
+            except OSError:
+                continue
+            if celsius is None:
+                continue
+
+            type_file = zone / "type"
+            try:
+                zone_type = (
+                    type_file.read_text(encoding="utf-8").strip().lower()
+                    if type_file.is_file()
+                    else ""
+                )
+            except OSError:
+                zone_type = ""
+
+            if any(k in zone_type for k in cpu_zone_keywords):
+                cpu_zone_temps.append(celsius)
+            elif "acpitz" in zone_type:
+                acpi_temps.append(celsius)
+            else:
+                other_temps.append(celsius)
+
+        for bucket in (cpu_zone_temps, acpi_temps, other_temps):
+            if bucket:
+                return round(max(bucket), 1)
+        return None
+
+    def _read_cpu_temp_c(self) -> float | None:
+        """Read host CPU temperature prioritizing hwmon CPU package, then thermal_zone CPU, then psutil."""
+        host_sys = Path(os.getenv("HOST_SYS", "/sys"))
+
+        hwmon_temp = self._read_hwmon_cpu_temp(host_sys)
+        if hwmon_temp is not None:
+            return hwmon_temp
+
+        zone_temp = self._read_thermal_zone_temp(host_sys)
+        if zone_temp is not None:
+            return zone_temp
 
         if hasattr(psutil, "sensors_temperatures"):
             try:
                 sensor_map = psutil.sensors_temperatures() or {}
-                for key in ("coretemp", "k10temp", "cpu_thermal", "acpitz"):
+                for key in ("coretemp", "k10temp", "zenpower", "cpu_thermal"):
                     entries = sensor_map.get(key)
                     if entries:
+                        pkg_valid = [
+                            e.current
+                            for e in entries
+                            if e.current
+                            and 0 < e.current < 130
+                            and any(k in (e.label or "").lower() for k in ("package", "tctl", "tdie"))
+                        ]
+                        if pkg_valid:
+                            return round(max(pkg_valid), 1)
                         valid = [e.current for e in entries if e.current and 0 < e.current < 130]
                         if valid:
                             return round(max(valid), 1)
+
+                acpi_entries = sensor_map.get("acpitz")
+                if acpi_entries:
+                    valid = [e.current for e in acpi_entries if e.current and 0 < e.current < 130]
+                    if valid:
+                        return round(max(valid), 1)
+
                 for entries in sensor_map.values():
                     valid = [e.current for e in entries if e.current and 0 < e.current < 130]
                     if valid:
