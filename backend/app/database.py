@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -66,13 +66,18 @@ def get_session_factory() -> async_sessionmaker[AsyncSession]:
 
 
 async def create_db_and_tables() -> None:
-    """Create all SQLModel tables if they do not exist."""
+    """Create all SQLModel tables if they do not exist and apply idempotent column migrations."""
     # Ensure models are imported before metadata creation
     import app.models.tables  # noqa: F401
 
     engine = get_engine()
     async with engine.begin() as conn:
         await conn.run_sync(SQLModel.metadata.create_all)
+        # Safe idempotent migration for existing SQLite databases
+        cols_res = await conn.execute(text("PRAGMA table_info(github_repos);"))
+        existing_cols = {row[1] for row in cols_res.fetchall()}
+        if "last_webhook_json" not in existing_cols:
+            await conn.execute(text("ALTER TABLE github_repos ADD COLUMN last_webhook_json JSON;"))
 
 
 async def dispose_engine() -> None:

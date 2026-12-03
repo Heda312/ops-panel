@@ -195,6 +195,7 @@ class GitHubRepoCreate(BaseModel):
 
 
 class GitHubRepoUpdate(BaseModel):
+    full_name: str | None = Field(default=None, min_length=3, max_length=200)
     local_path: str | None = None
     linked_container: str | None = None
     branch: str | None = None
@@ -217,6 +218,7 @@ class GitHubRepoPublic(BaseModel):
     behind_count: int
     last_action_status: str | None
     last_synced_at: datetime | None
+    last_webhook: dict[str, Any] | None = None
 
 
 class GitHubIssueCreate(BaseModel):
@@ -242,6 +244,12 @@ class GitHubActionsRerunRequest(BaseModel):
 class ApiKeyCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     scopes: list[str] = Field(default_factory=lambda: ["read"])
+
+
+class ApiKeyUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    scopes: list[str] | None = None
+    is_active: bool | None = None
 
 
 class ApiKeyPublic(BaseModel):

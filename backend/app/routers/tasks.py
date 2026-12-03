@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator
 from typing import Any
 
@@ -12,7 +13,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
 from app.config import get_settings
-from app.database import get_session
+from app.database import get_session, get_session_factory
 from app.models.schemas import (
     TaskCreate,
     TaskPublic,
@@ -266,6 +267,23 @@ async def list_task_runs(
     return [_to_run_public(r) for r in result.all()]
 
 
+@router.get("/api/task-runs/events")
+async def stream_task_run_events(
+    request: Request,
+    _user: User = Depends(get_current_user),
+) -> EventSourceResponse:
+    """Stream real-time automation events (run_started, run_updated, run_finished, github_webhook)."""
+
+    async def event_generator() -> AsyncGenerator[dict[str, str], None]:
+        yield {"event": "ready", "data": format_sse_frame({"type": "ready"})}
+        async for frame in task_engine.subscribe_events():
+            if await request.is_disconnected():
+                break
+            yield {"event": "update", "data": format_sse_frame(frame)}
+
+    return EventSourceResponse(event_generator(), ping=15)
+
+
 @router.get("/api/task-runs/{run_id}/stream")
 async def stream_task_run(
     run_id: int,
@@ -273,7 +291,7 @@ async def stream_task_run(
     _user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> EventSourceResponse:
-    """Stream live stdout/stderr output of a task run (or replay persisted tail if already finished)."""
+    """Stream live stdout/stderr output of a task run (or tail handoff log / replay persisted tail)."""
     run = await session.get(TaskRun, run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="Task run not found")
@@ -294,6 +312,41 @@ async def stream_task_run(
                     }
                 ),
             }
+            return
+
+        # Active run inherited across container restart (not in local memory hub): tail handoff log & DB
+        if run.status == RunStatus.running and run_id not in task_engine.hub._buffers:
+            sent_lines = 0
+            factory = get_session_factory()
+            while True:
+                if await request.is_disconnected():
+                    break
+                handoff_text = task_engine.read_handoff_log(run_id)
+                async with factory() as db:
+                    fresh = await db.get(TaskRun, run_id)
+                if fresh is None:
+                    break
+                combined = handoff_text if handoff_text is not None else (fresh.output_tail or "")
+                lines = combined.splitlines()
+                if len(lines) > sent_lines:
+                    for line in lines[sent_lines:]:
+                        yield {"event": "output", "data": format_sse_frame({"type": "log", "line": line})}
+                    sent_lines = len(lines)
+                if fresh.status != RunStatus.running:
+                    yield {
+                        "event": "done",
+                        "data": format_sse_frame(
+                            {
+                                "type": "done",
+                                "run_id": run_id,
+                                "status": fresh.status.value,
+                                "exit_code": fresh.exit_code,
+                                "duration_ms": fresh.duration_ms,
+                            }
+                        ),
+                    }
+                    return
+                await asyncio.sleep(1.0)
             return
 
         async for frame in task_engine.hub.subscribe(run_id):

@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.database import get_session
-from app.models.tables import GitHubRepo, Task, TriggeredBy, TriggerType
+from app.models.tables import GitHubRepo, Task, TriggeredBy, TriggerType, utcnow
 from app.security.vault import decrypt_secret
 from app.security.webhooks import verify_github_signature, verify_webhook_token
 from app.services import github_ops
@@ -53,6 +53,19 @@ async def github_webhook(
         )
 
     if x_github_event == "ping":
+        repo.last_webhook_json = {
+            "event": "ping",
+            "status": "ok",
+            "branch": repo.branch,
+            "received_at": utcnow().isoformat(),
+            "reason": "Webhook ping verified",
+        }
+        session.add(repo)
+        await session.commit()
+        task_engine.publish_event(
+            "github_webhook",
+            {"repo_id": repo.id, "full_name": repo.full_name, "event": "ping"},
+        )
         return {"ok": True, "event": "ping", "repo": repo.full_name}
 
     try:
@@ -65,20 +78,60 @@ async def github_webhook(
 
     ref = str(payload.get("ref") or "")
     target_ref = f"refs/heads/{repo.branch}"
+    head_sha = str(payload.get("after") or "")
+    head_commit = payload.get("head_commit") if isinstance(payload.get("head_commit"), dict) else {}
+    raw_msg = str(head_commit.get("message") or "")
+    commit_msg = raw_msg.splitlines()[0][:180] if raw_msg else ""
+    pusher_obj = payload.get("pusher") if isinstance(payload.get("pusher"), dict) else {}
+    sender_obj = payload.get("sender") if isinstance(payload.get("sender"), dict) else {}
+    pusher = str(pusher_obj.get("name") or sender_obj.get("login") or "github")
+    pushed_branch = ref.removeprefix("refs/heads/") if ref.startswith("refs/heads/") else ref
+
     if ref != target_ref:
+        repo.last_webhook_json = {
+            "event": "push",
+            "status": "ignored",
+            "branch": pushed_branch,
+            "commit_sha": head_sha or None,
+            "commit_message": commit_msg or None,
+            "pusher": pusher,
+            "received_at": utcnow().isoformat(),
+            "reason": f"Push ref '{ref}' did not match target '{target_ref}'",
+        }
+        session.add(repo)
+        await session.commit()
+        task_engine.publish_event(
+            "github_webhook",
+            {"repo_id": repo.id, "full_name": repo.full_name, "event": "push", "ignored": True},
+        )
         return {
             "ok": True,
             "ignored": True,
             "reason": f"Push ref '{ref}' did not match target '{target_ref}'",
         }
 
-    head_sha = str(payload.get("after") or "")
     if head_sha:
         repo.last_remote_sha = head_sha
-        session.add(repo)
-        await session.commit()
+        if repo.last_local_sha and repo.last_local_sha != head_sha:
+            repo.behind_count = max(1, repo.behind_count)
 
     if repo.deploy_task_id is None and not repo.local_path and not repo.linked_container:
+        repo.last_webhook_json = {
+            "event": "push",
+            "status": "unconfigured",
+            "branch": repo.branch,
+            "commit_sha": head_sha or None,
+            "commit_message": commit_msg or None,
+            "pusher": pusher,
+            "received_at": utcnow().isoformat(),
+            "reason": "No deploy_task_id, local_path, or linked_container configured on this repository",
+        }
+        session.add(repo)
+        await session.commit()
+        task_engine.publish_event(
+            "github_webhook",
+            {"repo_id": repo.id, "full_name": repo.full_name, "event": "push", "triggered": False},
+        )
         return {
             "ok": True,
             "triggered": False,
@@ -89,6 +142,31 @@ async def github_webhook(
         session,
         repo,
         triggered_by=TriggeredBy.webhook,
+    )
+    repo.last_webhook_json = {
+        "event": "push",
+        "status": "triggered",
+        "deploy_status": run.status.value,
+        "branch": repo.branch,
+        "commit_sha": head_sha or None,
+        "commit_message": commit_msg or None,
+        "pusher": pusher,
+        "run_id": run.id,
+        "action_label": run.action_label,
+        "received_at": utcnow().isoformat(),
+    }
+    session.add(repo)
+    await session.commit()
+    task_engine.publish_event(
+        "github_webhook",
+        {
+            "repo_id": repo.id,
+            "full_name": repo.full_name,
+            "event": "push",
+            "triggered": True,
+            "run_id": run.id,
+            "commit_sha": head_sha or None,
+        },
     )
     return {
         "ok": True,

@@ -6,8 +6,10 @@ import type {
   ContainerInspect,
   ContainersResponse,
   GitHubIssueItem,
+  GitHubRepoActivityResponse,
   GitHubRepoItem,
   GitHubWorkflowRun,
+  HealthResponse,
   HostMetrics,
   MonitorItem,
   OverviewResponse,
@@ -68,6 +70,7 @@ export const api = {
     }),
 
   // System
+  health: () => request<HealthResponse>("/api/health"),
   getMetrics: () => request<HostMetrics>("/api/system/metrics"),
   getOverview: () => request<OverviewResponse>("/api/system/overview"),
   getPorts: () => request<PortMapResponse>("/api/system/ports"),
@@ -175,6 +178,22 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  updateGitHubRepo: (
+    id: number,
+    payload: {
+      full_name?: string;
+      local_path?: string | null;
+      linked_container?: string | null;
+      branch?: string;
+      connection_id?: number;
+      webhook_secret?: string | null;
+      deploy_task_id?: number | null;
+    },
+  ) =>
+    request<GitHubRepoItem>(`/api/github/repos/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
   deleteGitHubRepo: (id: number) =>
     request<{ ok: boolean }>(`/api/github/repos/${id}`, { method: "DELETE" }),
   syncGitHubRepo: (id: number) =>
@@ -183,6 +202,8 @@ export const api = {
     request<{ run_id: number; status: string }>(`/api/github/repos/${id}/pull-rebuild`, {
       method: "POST",
     }),
+  getGitHubRepoActivity: (id: number) =>
+    request<GitHubRepoActivityResponse>(`/api/github/repos/${id}/activity`),
   getGitHubActions: (id: number) =>
     request<GitHubWorkflowRun[]>(`/api/github/repos/${id}/actions`),
   rerunGitHubAction: (id: number, payload: { run_id?: number; workflow_id?: string; ref?: string }) =>
@@ -214,6 +235,14 @@ export const api = {
   createApiKey: (payload: { name: string; scopes: string[] }) =>
     request<ApiKeyItem & { plaintext_key: string }>("/api/api-keys", {
       method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateApiKey: (
+    id: number,
+    payload: { name?: string; scopes?: string[]; is_active?: boolean },
+  ) =>
+    request<ApiKeyItem>(`/api/api-keys/${id}`, {
+      method: "PUT",
       body: JSON.stringify(payload),
     }),
   revokeApiKey: (id: number) =>

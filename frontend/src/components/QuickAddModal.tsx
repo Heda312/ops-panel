@@ -1,7 +1,14 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { GitBranch, Globe, KeyRound, Workflow, X } from "lucide-react";
 import { api } from "../lib/api";
-import type { ConnectionItem, ConnectionProvider, ContainerItem, TaskItem } from "../lib/types";
+import type {
+  ConnectionItem,
+  ConnectionProvider,
+  ContainerItem,
+  GitHubRepoItem,
+  MonitorItem,
+  TaskItem,
+} from "../lib/types";
 import { useToast } from "./ToastProvider";
 import { VoxelButton } from "./VoxelButton";
 import { VoxelCombobox } from "./VoxelCombobox";
@@ -12,23 +19,31 @@ export type QuickAddKind = "picker" | "monitor" | "repo" | "connection";
 interface QuickAddModalProps {
   open: boolean;
   initialKind: QuickAddKind;
+  lanIp: string;
   connections: ConnectionItem[];
   containers: ContainerItem[];
   tasks: TaskItem[];
+  editingMonitor?: MonitorItem | null;
+  editingRepo?: GitHubRepoItem | null;
+  editingConnection?: ConnectionItem | null;
   onClose: () => void;
   onOpenNewTask: () => void;
-  onCreated: () => void;
+  onSaved: () => void;
 }
 
 export function QuickAddModal({
   open,
   initialKind,
+  lanIp,
   connections,
   containers,
   tasks,
+  editingMonitor = null,
+  editingRepo = null,
+  editingConnection = null,
   onClose,
   onOpenNewTask,
-  onCreated,
+  onSaved,
 }: QuickAddModalProps) {
   const { pushToast } = useToast();
   const [kind, setKind] = useState<QuickAddKind>(initialKind);
@@ -38,10 +53,11 @@ export function QuickAddModal({
   const [monName, setMonName] = useState("");
   const [monGroup, setMonGroup] = useState("General");
   const [monType, setMonType] = useState<"http" | "tcp">("http");
-  const [monTarget, setMonTarget] = useState("http://192.168.1.6:8080/health");
+  const [monTarget, setMonTarget] = useState("");
   const [monExpected, setMonExpected] = useState(200);
   const [monInterval, setMonInterval] = useState(30);
   const [monNotifyId, setMonNotifyId] = useState("");
+  const [monEnabled, setMonEnabled] = useState(true);
 
   // Repo state
   const [repoName, setRepoName] = useState("");
@@ -60,10 +76,64 @@ export function QuickAddModal({
   const [connUrl, setConnUrl] = useState("");
 
   useEffect(() => {
-    if (open) {
-      setKind(initialKind);
+    if (!open) return;
+    setKind(initialKind);
+
+    if (editingMonitor) {
+      setMonName(editingMonitor.name);
+      setMonGroup(editingMonitor.group_name);
+      setMonType(editingMonitor.check_type);
+      setMonTarget(editingMonitor.target_url);
+      setMonExpected(editingMonitor.expected_status);
+      setMonInterval(editingMonitor.interval_sec);
+      setMonNotifyId(
+        editingMonitor.notify_connection_id ? String(editingMonitor.notify_connection_id) : "",
+      );
+      setMonEnabled(editingMonitor.enabled);
+    } else {
+      setMonName("");
+      setMonGroup("General");
+      setMonType("http");
+      setMonTarget(`http://${lanIp}:8080/health`);
+      setMonExpected(200);
+      setMonInterval(30);
+      setMonNotifyId("");
+      setMonEnabled(true);
     }
-  }, [open, initialKind]);
+
+    if (editingRepo) {
+      setRepoName(editingRepo.full_name);
+      setRepoBranch(editingRepo.branch);
+      setRepoPath(editingRepo.local_path ?? "");
+      setRepoContainer(editingRepo.linked_container ?? "");
+      setRepoConnId(String(editingRepo.connection_id));
+      setRepoDeployTaskId(editingRepo.deploy_task_id ? String(editingRepo.deploy_task_id) : "");
+      setRepoWebhookSecret("");
+    } else {
+      setRepoName("");
+      setRepoBranch("main");
+      setRepoPath("");
+      setRepoContainer("");
+      const firstGh = connections.find((c) => c.provider === "github");
+      setRepoConnId(firstGh ? String(firstGh.id) : "");
+      setRepoDeployTaskId("");
+      setRepoWebhookSecret("");
+    }
+
+    if (editingConnection) {
+      setConnName(editingConnection.name);
+      setConnProvider(editingConnection.provider);
+      setConnToken("");
+      setConnChatId("");
+      setConnUrl("");
+    } else {
+      setConnName("");
+      setConnProvider("telegram");
+      setConnToken("");
+      setConnChatId("");
+      setConnUrl("");
+    }
+  }, [open, initialKind, editingMonitor, editingRepo, editingConnection, lanIp, connections]);
 
   if (!open) return null;
 
@@ -79,23 +149,28 @@ export function QuickAddModal({
     e.preventDefault();
     setSubmitting(true);
     try {
-      await api.createMonitor({
+      const payload = {
         name: monName.trim(),
         group_name: monGroup.trim() || "General",
         check_type: monType,
         target_url: monTarget.trim(),
         expected_status: Number(monExpected) || 200,
         interval_sec: Number(monInterval) || 30,
-        timeout_sec: 5,
+        timeout_sec: editingMonitor?.timeout_sec ?? 5,
         notify_connection_id: monNotifyId ? Number(monNotifyId) : null,
-        enabled: true,
-      });
-      pushToast("success", `Monitor "${monName}" created`);
-      setMonName("");
-      onCreated();
+        enabled: monEnabled,
+      };
+      if (editingMonitor) {
+        await api.updateMonitor(editingMonitor.id, payload);
+        pushToast("success", `Monitor "${payload.name}" updated`);
+      } else {
+        await api.createMonitor(payload);
+        pushToast("success", `Monitor "${payload.name}" created`);
+      }
+      onSaved();
       handleClose();
     } catch (err) {
-      pushToast("error", err instanceof Error ? err.message : "Failed to create monitor");
+      pushToast("error", err instanceof Error ? err.message : "Failed to save monitor");
     } finally {
       setSubmitting(false);
     }
@@ -109,21 +184,33 @@ export function QuickAddModal({
     }
     setSubmitting(true);
     try {
-      await api.createGitHubRepo({
-        full_name: repoName.trim(),
-        branch: repoBranch.trim() || "main",
-        local_path: repoPath.trim() || null,
-        linked_container: repoContainer.trim() || null,
-        connection_id: Number(repoConnId),
-        deploy_task_id: repoDeployTaskId ? Number(repoDeployTaskId) : null,
-        webhook_secret: repoWebhookSecret.trim() || null,
-      });
-      pushToast("success", `Repository "${repoName}" registered`);
-      setRepoName("");
-      onCreated();
+      if (editingRepo) {
+        await api.updateGitHubRepo(editingRepo.id, {
+          full_name: repoName.trim(),
+          branch: repoBranch.trim() || "main",
+          local_path: repoPath.trim() || null,
+          linked_container: repoContainer.trim() || null,
+          connection_id: Number(repoConnId),
+          deploy_task_id: repoDeployTaskId ? Number(repoDeployTaskId) : null,
+          ...(repoWebhookSecret.trim() ? { webhook_secret: repoWebhookSecret.trim() } : {}),
+        });
+        pushToast("success", `Repository "${repoName.trim()}" updated`);
+      } else {
+        await api.createGitHubRepo({
+          full_name: repoName.trim(),
+          branch: repoBranch.trim() || "main",
+          local_path: repoPath.trim() || null,
+          linked_container: repoContainer.trim() || null,
+          connection_id: Number(repoConnId),
+          deploy_task_id: repoDeployTaskId ? Number(repoDeployTaskId) : null,
+          webhook_secret: repoWebhookSecret.trim() || null,
+        });
+        pushToast("success", `Repository "${repoName.trim()}" registered`);
+      }
+      onSaved();
       handleClose();
     } catch (err) {
-      pushToast("error", err instanceof Error ? err.message : "Failed to add GitHub repo");
+      pushToast("error", err instanceof Error ? err.message : "Failed to save GitHub repo");
     } finally {
       setSubmitting(false);
     }
@@ -135,28 +222,36 @@ export function QuickAddModal({
     try {
       let config: Record<string, unknown> = {};
       if (connProvider === "github") {
-        config = { token: connToken.trim() };
+        if (connToken.trim()) config = { token: connToken.trim() };
       } else if (connProvider === "telegram") {
-        config = { bot_token: connToken.trim(), chat_id: connChatId.trim() };
+        if (connToken.trim()) config.bot_token = connToken.trim();
+        if (connChatId.trim()) config.chat_id = connChatId.trim();
       } else if (connProvider === "discord") {
-        config = { webhook_url: connUrl.trim() };
+        if (connUrl.trim()) config.webhook_url = connUrl.trim();
       } else if (connProvider === "hermes_webhook") {
-        config = { webhook_url: connUrl.trim(), token: connToken.trim() || undefined };
+        if (connUrl.trim()) config.webhook_url = connUrl.trim();
+        if (connToken.trim()) config.token = connToken.trim();
       } else {
-        config = { url: connUrl.trim(), token: connToken.trim() || undefined };
+        if (connUrl.trim()) config.url = connUrl.trim();
+        if (connToken.trim()) config.token = connToken.trim();
       }
 
-      await api.createConnection({
-        name: connName.trim(),
-        provider: connProvider,
-        config,
-      });
-      pushToast("success", `Connection "${connName}" encrypted and stored`);
-      setConnName("");
-      setConnToken("");
-      setConnUrl("");
-      setConnChatId("");
-      onCreated();
+      if (editingConnection) {
+        await api.updateConnection(editingConnection.id, {
+          name: connName.trim(),
+          provider: connProvider,
+          ...(Object.keys(config).length > 0 ? { config } : {}),
+        });
+        pushToast("success", `Connection "${connName.trim()}" updated`);
+      } else {
+        await api.createConnection({
+          name: connName.trim(),
+          provider: connProvider,
+          config,
+        });
+        pushToast("success", `Connection "${connName.trim()}" encrypted and stored`);
+      }
+      onSaved();
       handleClose();
     } catch (err) {
       pushToast("error", err instanceof Error ? err.message : "Failed to save connection");
@@ -165,25 +260,36 @@ export function QuickAddModal({
     }
   };
 
+  const modalTitle =
+    activeKind === "picker"
+      ? "Quick Add"
+      : activeKind === "monitor"
+        ? editingMonitor
+          ? `Edit Monitor: ${editingMonitor.name}`
+          : "Add LAN Monitor"
+        : activeKind === "repo"
+          ? editingRepo
+            ? `Edit Repo: ${editingRepo.full_name}`
+            : "Add GitHub Repository"
+          : editingConnection
+            ? `Edit Connection: ${editingConnection.name}`
+            : "Add Vault Connection";
+
   return (
-    <div className="fixed inset-0 z-[300] flex items-center justify-center p-4" role="dialog" aria-modal="true">
+    <div
+      className="fixed inset-0 z-[300] flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+    >
       <div className="fixed inset-0 bg-[#4A3728]/40 backdrop-blur-[1px]" onClick={handleClose} />
       <div className="relative z-10 w-full max-w-lg max-h-[90dvh] overflow-y-auto voxel-card voxel-enter p-6 space-y-5">
         <div className="flex items-center justify-between gap-2 pb-3 border-b border-border-voxel">
-          <h2 className="text-lg font-extrabold text-ink">
-            {activeKind === "picker"
-              ? "Quick Add"
-              : activeKind === "monitor"
-                ? "Add LAN Monitor"
-                : activeKind === "repo"
-                  ? "Add GitHub Repository"
-                  : "Add Vault Connection"}
-          </h2>
+          <h2 className="text-lg font-extrabold text-ink truncate">{modalTitle}</h2>
           <button
             type="button"
             onClick={handleClose}
-            className="p-1.5 rounded-control text-ink-secondary hover:bg-surface-muted"
-            aria-label="Close quick add"
+            className="p-1.5 rounded-control text-ink-secondary hover:bg-surface-muted shrink-0"
+            aria-label="Close modal"
           >
             <X className="w-5 h-5" />
           </button>
@@ -194,7 +300,7 @@ export function QuickAddModal({
             {[
               {
                 title: "LAN Monitor",
-                desc: "HTTP or TCP probe on 192.168.1.6",
+                desc: `HTTP or TCP probe on ${lanIp}`,
                 icon: Globe,
                 tone: "text-voxel-green",
                 onClick: () => setKind("monitor"),
@@ -285,7 +391,7 @@ export function QuickAddModal({
                   onChange={(e) => setMonTarget(e.target.value)}
                   className="voxel-input font-metric text-xs"
                   placeholder={
-                    monType === "http" ? "http://192.168.1.6:11434/api/tags" : "192.168.1.6:5432"
+                    monType === "http" ? `http://${lanIp}:11434/api/tags` : `${lanIp}:5432`
                   }
                 />
               </div>
@@ -331,12 +437,21 @@ export function QuickAddModal({
                 />
               </div>
             </div>
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
+              <input
+                type="checkbox"
+                checked={monEnabled}
+                onChange={(e) => setMonEnabled(e.target.checked)}
+                className="accent-voxel-green"
+              />
+              Monitor Enabled
+            </label>
             <div className="flex justify-end gap-2 pt-2">
               <VoxelButton type="button" variant="ghost" onClick={handleClose}>
                 Cancel
               </VoxelButton>
               <VoxelButton type="submit" variant="primary" disabled={submitting}>
-                {submitting ? "Creating..." : "Create Monitor"}
+                {submitting ? "Saving..." : editingMonitor ? "Save Changes" : "Create Monitor"}
               </VoxelButton>
             </div>
           </form>
@@ -422,13 +537,13 @@ export function QuickAddModal({
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
-                <label className="block text-xs font-bold text-ink">Deploy Task (optional)</label>
+                <label className="block text-xs font-bold text-ink">Deploy Task (recommended)</label>
                 <VoxelSelect
                   value={repoDeployTaskId}
                   onChange={setRepoDeployTaskId}
                   className="text-xs"
                   options={[
-                    { value: "", label: "None (use git pull / container restart)" },
+                    { value: "", label: "None (git pull / container restart)" },
                     ...tasks.map((t) => ({
                       value: String(t.id),
                       label: t.name,
@@ -439,14 +554,18 @@ export function QuickAddModal({
               </div>
               <div className="space-y-1">
                 <label className="block text-xs font-bold text-ink">
-                  Webhook HMAC Secret (optional)
+                  Webhook HMAC Secret {editingRepo?.webhook_configured ? "(configured)" : "(optional)"}
                 </label>
                 <input
                   type="password"
                   value={repoWebhookSecret}
                   onChange={(e) => setRepoWebhookSecret(e.target.value)}
                   className="voxel-input font-metric text-xs"
-                  placeholder="Used to verify X-Hub-Signature-256"
+                  placeholder={
+                    editingRepo?.webhook_configured
+                      ? "Leave blank to keep current secret"
+                      : "Used to verify X-Hub-Signature-256"
+                  }
                 />
               </div>
             </div>
@@ -455,7 +574,7 @@ export function QuickAddModal({
                 Cancel
               </VoxelButton>
               <VoxelButton type="submit" variant="primary" disabled={submitting}>
-                {submitting ? "Saving..." : "Save Repository"}
+                {submitting ? "Saving..." : editingRepo ? "Save Changes" : "Save Repository"}
               </VoxelButton>
             </div>
           </form>
@@ -463,6 +582,11 @@ export function QuickAddModal({
 
         {activeKind === "connection" && (
           <form onSubmit={handleSubmitConnection} className="space-y-3.5">
+            {editingConnection && (
+              <div className="p-2.5 rounded-control bg-surface-muted/60 border border-border-voxel text-xs text-ink-secondary">
+                Leave secret fields blank to keep existing Fernet-encrypted credentials unchanged.
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
                 <label className="block text-xs font-bold text-ink">Connection Name</label>
@@ -503,12 +627,12 @@ export function QuickAddModal({
               <div className="space-y-1">
                 <label className="block text-xs font-bold text-ink">Personal Access Token</label>
                 <input
-                  required
+                  required={!editingConnection}
                   type="password"
                   value={connToken}
                   onChange={(e) => setConnToken(e.target.value)}
                   className="voxel-input font-metric text-xs"
-                  placeholder="ghp_..."
+                  placeholder={editingConnection ? "Leave blank to keep existing token" : "ghp_..."}
                 />
               </div>
             )}
@@ -518,22 +642,22 @@ export function QuickAddModal({
                 <div className="space-y-1">
                   <label className="block text-xs font-bold text-ink">Bot Token</label>
                   <input
-                    required
+                    required={!editingConnection}
                     type="password"
                     value={connToken}
                     onChange={(e) => setConnToken(e.target.value)}
                     className="voxel-input font-metric text-xs"
-                    placeholder="123456:ABC..."
+                    placeholder={editingConnection ? "Keep current token" : "123456:ABC..."}
                   />
                 </div>
                 <div className="space-y-1">
                   <label className="block text-xs font-bold text-ink">Chat ID</label>
                   <input
-                    required
+                    required={!editingConnection}
                     value={connChatId}
                     onChange={(e) => setConnChatId(e.target.value)}
                     className="voxel-input font-metric text-xs"
-                    placeholder="-1001234567890"
+                    placeholder={editingConnection ? "Keep current chat_id" : "-1001234567890"}
                   />
                 </div>
               </div>
@@ -548,12 +672,12 @@ export function QuickAddModal({
                     {connProvider === "generic_http" ? "Endpoint URL" : "Webhook URL"}
                   </label>
                   <input
-                    required
+                    required={!editingConnection}
                     type="url"
                     value={connUrl}
                     onChange={(e) => setConnUrl(e.target.value)}
                     className="voxel-input font-metric text-xs"
-                    placeholder="https://..."
+                    placeholder={editingConnection ? "Leave blank to keep existing URL" : "https://..."}
                   />
                 </div>
                 {connProvider !== "discord" && (
@@ -566,6 +690,7 @@ export function QuickAddModal({
                       value={connToken}
                       onChange={(e) => setConnToken(e.target.value)}
                       className="voxel-input font-metric text-xs"
+                      placeholder={editingConnection ? "Leave blank to keep existing secret" : ""}
                     />
                   </div>
                 )}
@@ -577,7 +702,11 @@ export function QuickAddModal({
                 Cancel
               </VoxelButton>
               <VoxelButton type="submit" variant="primary" disabled={submitting}>
-                {submitting ? "Encrypting..." : "Save to Vault"}
+                {submitting
+                  ? "Saving..."
+                  : editingConnection
+                    ? "Save Changes"
+                    : "Save to Vault"}
               </VoxelButton>
             </div>
           </form>

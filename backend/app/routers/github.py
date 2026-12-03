@@ -41,6 +41,7 @@ def _to_repo_public(repo: GitHubRepo) -> GitHubRepoPublic:
         behind_count=repo.behind_count,
         last_action_status=repo.last_action_status,
         last_synced_at=repo.last_synced_at,
+        last_webhook=repo.last_webhook_json,
     )
 
 
@@ -115,6 +116,40 @@ async def update_repo(
         raise HTTPException(status_code=404, detail="Repository not found")
 
     updates = body.model_dump(exclude_unset=True)
+    if "full_name" in updates and updates["full_name"] is not None:
+        cleaned_name = str(updates["full_name"]).strip()
+        if "/" not in cleaned_name:
+            raise HTTPException(status_code=400, detail="full_name must follow 'owner/repo' format")
+        if cleaned_name != repo.full_name:
+            dup = (
+                await session.exec(select(GitHubRepo).where(GitHubRepo.full_name == cleaned_name))
+            ).first()
+            if dup is not None:
+                raise HTTPException(status_code=409, detail="Repository already registered")
+        updates["full_name"] = cleaned_name
+
+    if "connection_id" in updates and updates["connection_id"] is not None:
+        conn = await session.get(Connection, updates["connection_id"])
+        if conn is None or conn.provider != ConnectionProvider.github:
+            raise HTTPException(
+                status_code=400,
+                detail="connection_id must reference a GitHub entry in Connections Vault",
+            )
+
+    if "deploy_task_id" in updates and updates["deploy_task_id"] is not None:
+        task = await session.get(Task, updates["deploy_task_id"])
+        if task is None:
+            raise HTTPException(status_code=400, detail="deploy_task_id not found")
+
+    if "branch" in updates and updates["branch"] is not None:
+        updates["branch"] = str(updates["branch"]).strip() or "main"
+    if "local_path" in updates:
+        updates["local_path"] = str(updates["local_path"]).strip() if updates["local_path"] else None
+    if "linked_container" in updates:
+        updates["linked_container"] = (
+            str(updates["linked_container"]).strip() if updates["linked_container"] else None
+        )
+
     if "webhook_secret" in updates:
         secret_val = updates.pop("webhook_secret")
         if secret_val and str(secret_val).strip():
@@ -175,6 +210,19 @@ async def pull_and_rebuild(
         return {"run_id": run.id, "status": run.status.value}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/repos/{repo_id}/activity")
+async def get_repo_activity(
+    repo_id: int,
+    _user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """Return combined Webhook/Deploy history and GitHub Actions workflow runs for a repository."""
+    repo = await session.get(GitHubRepo, repo_id)
+    if repo is None:
+        raise HTTPException(status_code=404, detail="Repository not found")
+    return await github_ops.get_repo_activity(session, repo)
 
 
 @router.get("/repos/{repo_id}/actions")

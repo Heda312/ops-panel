@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
   Box,
+  Edit3,
   ExternalLink,
   Globe,
   Network,
@@ -14,6 +15,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { resolveAccessHost, resolvePortUrl } from "../lib/host";
+import { getRouteQueryParam, setRouteQueryParam } from "../lib/router";
 import { formatJakartaTime } from "../lib/time";
 import type { ContainerItem, MonitorItem, PortMapResponse } from "../lib/types";
 import { EmptyState } from "../components/EmptyState";
@@ -26,12 +29,16 @@ import { VoxelCard } from "../components/VoxelCard";
 interface ServicesPortsProps {
   onSelectContainer: (c: ContainerItem) => void;
   onOpenAddMonitor: () => void;
+  onEditMonitor: (mon: MonitorItem) => void;
+  onDataChanged?: () => void;
   refreshSignal: number;
 }
 
 export function ServicesPorts({
   onSelectContainer,
   onOpenAddMonitor,
+  onEditMonitor,
+  onDataChanged,
   refreshSignal,
 }: ServicesPortsProps) {
   const { pushToast } = useToast();
@@ -42,7 +49,7 @@ export function ServicesPorts({
   const [monitors, setMonitors] = useState<MonitorItem[]>([]);
   const [portMap, setPortMap] = useState<PortMapResponse | null>(null);
   const [search, setSearch] = useState("");
-  const [groupFilter, setGroupFilter] = useState("ALL");
+  const [groupFilter, setGroupFilter] = useState(() => getRouteQueryParam("group") ?? "ALL");
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
@@ -91,6 +98,11 @@ export function ServicesPorts({
     });
   }, [containers, groupFilter, search]);
 
+  const handleGroupChange = (grp: string) => {
+    setGroupFilter(grp);
+    setRouteQueryParam("group", grp === "ALL" ? null : grp);
+  };
+
   const handleContainerAction = async (
     name: string,
     action: "start" | "stop" | "restart",
@@ -99,6 +111,7 @@ export function ServicesPorts({
     try {
       const res = await api.containerAction(name, action);
       pushToast("success", `${name}: ${action} -> ${res.status}`);
+      onDataChanged?.();
       void loadAll();
     } catch (err) {
       pushToast("error", err instanceof Error ? err.message : "Container action failed");
@@ -112,9 +125,24 @@ export function ServicesPorts({
     try {
       const res = await api.checkMonitorNow(id);
       pushToast("info", `Monitor check: ${res.status.toUpperCase()} (${res.detail})`);
+      onDataChanged?.();
       void loadAll();
     } catch (err) {
       pushToast("error", err instanceof Error ? err.message : "Probe failed");
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleToggleMonitor = async (mon: MonitorItem) => {
+    setBusyKey(`mon-toggle:${mon.id}`);
+    try {
+      await api.updateMonitor(mon.id, { enabled: !mon.enabled });
+      pushToast("success", `Monitor "${mon.name}" ${mon.enabled ? "paused" : "enabled"}`);
+      onDataChanged?.();
+      void loadAll();
+    } catch (err) {
+      pushToast("error", err instanceof Error ? err.message : "Toggle monitor failed");
     } finally {
       setBusyKey(null);
     }
@@ -125,6 +153,7 @@ export function ServicesPorts({
     try {
       await api.deleteMonitor(id);
       pushToast("success", `Removed monitor "${name}"`);
+      onDataChanged?.();
       void loadAll();
     } catch (err) {
       pushToast("error", err instanceof Error ? err.message : "Delete failed");
@@ -151,6 +180,9 @@ export function ServicesPorts({
     );
   }
 
+  const effectiveLanIp = portMap?.lan_ip ?? "";
+  const accessHost = resolveAccessHost(effectiveLanIp);
+
   return (
     <div className="space-y-6">
       {/* Header Controls */}
@@ -159,7 +191,7 @@ export function ServicesPorts({
           <h1 className="text-2xl font-extrabold text-ink">Services &amp; Ports</h1>
           <p className="text-sm text-ink-secondary">
             Docker auto-discovery, manual LAN health checks, and live listening port map on{" "}
-            <span className="font-metric font-bold text-ink">{portMap?.lan_ip ?? "192.168.1.6"}</span>
+            <span className="font-metric font-bold text-ink">{accessHost}</span>
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -215,7 +247,7 @@ export function ServicesPorts({
               <button
                 key={grp}
                 type="button"
-                onClick={() => setGroupFilter(grp)}
+                onClick={() => handleGroupChange(grp)}
                 className={`px-2.5 py-1 rounded-badge text-xs font-bold border transition-colors ${
                   groupFilter === grp
                     ? "bg-voxel-green text-surface border-voxel-green-deep"
@@ -282,7 +314,7 @@ export function ServicesPorts({
                       .map((p, idx) => (
                         <a
                           key={idx}
-                          href={p.url ?? "#"}
+                          href={resolvePortUrl(p.host_port, effectiveLanIp, p.url) ?? "#"}
                           target="_blank"
                           rel="noreferrer"
                           onClick={(e) => e.stopPropagation()}
@@ -399,7 +431,17 @@ export function ServicesPorts({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <label className="inline-flex items-center gap-1 text-[11px] font-semibold text-ink-secondary cursor-pointer mr-1">
+                        <input
+                          type="checkbox"
+                          checked={mon.enabled}
+                          disabled={busyKey === `mon-toggle:${mon.id}`}
+                          onChange={() => void handleToggleMonitor(mon)}
+                          className="accent-voxel-green"
+                        />
+                        {mon.enabled ? "On" : "Off"}
+                      </label>
                       <VoxelButton
                         size="sm"
                         variant="secondary"
@@ -408,6 +450,15 @@ export function ServicesPorts({
                       >
                         <Activity className="w-3.5 h-3.5" />
                         Probe
+                      </VoxelButton>
+                      <VoxelButton
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => onEditMonitor(mon)}
+                        title="Edit monitor"
+                        aria-label={`Edit monitor ${mon.name}`}
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
                       </VoxelButton>
                       <VoxelButton
                         size="sm"
@@ -427,7 +478,7 @@ export function ServicesPorts({
             <EmptyState
               icon={Globe}
               title="No LAN monitors configured"
-              description="Track any HTTP endpoint or TCP port across 192.168.1.6 with automatic downtime notifications."
+              description={`Track any HTTP endpoint or TCP port across ${accessHost} with automatic downtime notifications.`}
               actionLabel="Add LAN Monitor"
               onAction={onOpenAddMonitor}
             />
@@ -448,40 +499,45 @@ export function ServicesPorts({
 
           {portMap && portMap.ports.length > 0 ? (
             <div className="max-h-[460px] overflow-y-auto border border-border-voxel rounded-control divide-y divide-border-voxel">
-              {portMap.ports.map((entry) => (
-                <div
-                  key={`${entry.port}-${entry.protocol}`}
-                  className="px-3 py-2.5 flex items-center justify-between gap-2 bg-surface even:bg-surface-muted/35"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-metric font-bold text-sm text-ink">
-                        :{entry.port}
-                      </span>
-                      <VoxelBadge tone={entry.source === "docker" ? "blue" : "neutral"} mono>
-                        {entry.source}
-                      </VoxelBadge>
-                      <span className="text-[11px] font-metric uppercase text-ink-secondary">
-                        {entry.protocol}
-                      </span>
+              {portMap.ports.map((entry) => {
+                const entryHref = entry.url
+                  ? resolvePortUrl(entry.port, effectiveLanIp, entry.url)
+                  : null;
+                return (
+                  <div
+                    key={`${entry.port}-${entry.protocol}`}
+                    className="px-3 py-2.5 flex items-center justify-between gap-2 bg-surface even:bg-surface-muted/35"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-metric font-bold text-sm text-ink">
+                          :{entry.port}
+                        </span>
+                        <VoxelBadge tone={entry.source === "docker" ? "blue" : "neutral"} mono>
+                          {entry.source}
+                        </VoxelBadge>
+                        <span className="text-[11px] font-metric uppercase text-ink-secondary">
+                          {entry.protocol}
+                        </span>
+                      </div>
+                      <div className="text-xs text-ink-secondary truncate mt-0.5">
+                        {entry.service_name}
+                      </div>
                     </div>
-                    <div className="text-xs text-ink-secondary truncate mt-0.5">
-                      {entry.service_name}
-                    </div>
+                    {entryHref && (
+                      <a
+                        href={entryHref}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-badge bg-cube-blue-tint text-[#255FC4] border border-[#BFD6FB] font-metric text-[11px] font-semibold shrink-0 hover:brightness-95"
+                      >
+                        Open
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
                   </div>
-                  {entry.url && (
-                    <a
-                      href={entry.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-badge bg-cube-blue-tint text-[#255FC4] border border-[#BFD6FB] font-metric text-[11px] font-semibold shrink-0 hover:brightness-95"
-                    >
-                      Open
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           ) : (
             <EmptyState

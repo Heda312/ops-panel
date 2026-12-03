@@ -14,6 +14,8 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { resolvePortUrl } from "../lib/host";
+import { getRouteQueryParam, setRouteQueryParam } from "../lib/router";
 import { useSSE } from "../lib/sse";
 import { formatJakartaTime } from "../lib/time";
 import type { ContainerInspect, ContainerItem } from "../lib/types";
@@ -24,6 +26,7 @@ import { VoxelButton } from "./VoxelButton";
 
 interface ContainerDrawerProps {
   container: ContainerItem | null;
+  lanIp: string;
   onClose: () => void;
   onRefresh: () => void;
 }
@@ -36,9 +39,15 @@ interface LogFrame {
   level: "info" | "warn" | "error";
 }
 
-export function ContainerDrawer({ container, onClose, onRefresh }: ContainerDrawerProps) {
+export function ContainerDrawer({ container, lanIp, onClose, onRefresh }: ContainerDrawerProps) {
   const { pushToast } = useToast();
-  const [tab, setTab] = useState<DrawerTab>("logs");
+  const [tab, setTab] = useState<DrawerTab>(() => {
+    const fromUrl = getRouteQueryParam("drawerTab");
+    if (fromUrl === "logs" || fromUrl === "controls" || fromUrl === "env") {
+      return fromUrl;
+    }
+    return "logs";
+  });
   const [levelFilter, setLevelFilter] = useState<LogLevelFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [paused, setPaused] = useState(false);
@@ -50,14 +59,26 @@ export function ContainerDrawer({ container, onClose, onRefresh }: ContainerDraw
   const logEndRef = useRef<HTMLDivElement | null>(null);
 
   const containerName = container?.name ?? null;
+  const prevContainerRef = useRef<string | null>(containerName);
 
   useEffect(() => {
     setLogs([]);
     setStreamError(null);
     setPaused(false);
     setSearchQuery("");
-    setTab("logs");
+    if (prevContainerRef.current && prevContainerRef.current !== containerName) {
+      setTab("logs");
+      setRouteQueryParam("drawerTab", containerName ? "logs" : null);
+    }
+    prevContainerRef.current = containerName;
   }, [containerName]);
+
+  const handleSelectTab = (nextTab: DrawerTab) => {
+    setTab(nextTab);
+    if (containerName) {
+      setRouteQueryParam("drawerTab", nextTab);
+    }
+  };
 
   useEffect(() => {
     if (!containerName) {
@@ -218,7 +239,7 @@ export function ContainerDrawer({ container, onClose, onRefresh }: ContainerDraw
             <button
               key={t.id}
               type="button"
-              onClick={() => setTab(t.id)}
+              onClick={() => handleSelectTab(t.id)}
               className={`px-3.5 py-2 text-sm font-bold border-b-2 transition-colors shrink-0 ${
                 tab === t.id
                   ? "border-voxel-green text-voxel-green-deep"
@@ -462,11 +483,12 @@ export function ContainerDrawer({ container, onClose, onRefresh }: ContainerDraw
                   <p className="text-xs text-ink-secondary">No published ports on this container.</p>
                 ) : (
                   <div className="flex flex-wrap gap-2">
-                    {container.ports.map((p, idx) =>
-                      p.url ? (
+                    {container.ports.map((p, idx) => {
+                      const href = resolvePortUrl(p.host_port, lanIp, p.url);
+                      return href ? (
                         <a
                           key={idx}
-                          href={p.url}
+                          href={href}
                           target="_blank"
                           rel="noreferrer"
                           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-control bg-cube-blue-tint text-[#255FC4] border border-[#BFD6FB] font-metric text-xs font-semibold hover:brightness-95"
@@ -480,8 +502,8 @@ export function ContainerDrawer({ container, onClose, onRefresh }: ContainerDraw
                         <VoxelBadge key={idx} tone="neutral" mono>
                           {p.container_port}/{p.protocol}
                         </VoxelBadge>
-                      ),
-                    )}
+                      );
+                    })}
                   </div>
                 )}
               </div>

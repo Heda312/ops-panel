@@ -11,7 +11,7 @@ interface LoginProps {
 }
 
 export function Login({ onSuccess }: LoginProps) {
-  const [username, setUsername] = useState("heda");
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -70,7 +70,7 @@ export function Login({ onSuccess }: LoginProps) {
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 className="voxel-input"
-                placeholder="heda"
+                placeholder="Enter username"
               />
             </div>
 

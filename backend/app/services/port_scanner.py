@@ -7,8 +7,8 @@ from typing import Any
 
 import psutil
 
-from app.config import get_settings
 from app.services.docker_client import docker_service
+from app.services.host_metrics import resolve_effective_lan_ip
 
 
 def _scan_host_sockets_sync() -> list[dict[str, Any]]:
@@ -53,8 +53,7 @@ def _scan_host_sockets_sync() -> list[dict[str, Any]]:
 
 async def get_auto_port_map() -> dict[str, Any]:
     """Merge Docker published ports and host listening sockets into a sorted port map."""
-    settings = get_settings()
-    lan_ip = settings.lan_ip
+    lan_ip = resolve_effective_lan_ip()
 
     docker_result, host_sockets = await asyncio.gather(
         docker_service.list_containers(include_ignored=True),

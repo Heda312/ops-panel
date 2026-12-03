@@ -131,8 +131,16 @@ async def test_containers_graceful_degradation_and_ports(authed_client: AsyncCli
     p_res = await authed_client.get("/api/system/ports")
     assert p_res.status_code == 200
     p_body = p_res.json()
-    assert p_body["lan_ip"] == "192.168.1.6"
+    assert isinstance(p_body["lan_ip"], str) and len(p_body["lan_ip"]) > 0
+    assert p_body["lan_ip"] != "auto"
     assert isinstance(p_body["ports"], list)
+
+    health_res = await authed_client.get("/api/health")
+    assert health_res.status_code == 200
+    health_body = health_res.json()
+    assert health_body["status"] == "ok"
+    assert health_body["boot_id"]
+    assert health_body["build_id"]
 
 
 @pytest.mark.asyncio
@@ -225,8 +233,10 @@ def test_serialize_container_does_not_access_image_endpoint() -> None:
     assert serialized["display_name"] == "Web"
 
 
-def test_default_admin_username_is_heda(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Settings defaults admin_username to 'heda' when ADMIN_USERNAME env is unset."""
+def test_default_settings_are_generic(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Settings defaults admin_username to 'admin' and lan_ip to 'auto' when unset."""
     monkeypatch.delenv("ADMIN_USERNAME", raising=False)
+    monkeypatch.delenv("LAN_IP", raising=False)
     settings = Settings(_env_file=None)
-    assert settings.admin_username == "heda"
+    assert settings.admin_username == "admin"
+    assert settings.lan_ip == "auto"

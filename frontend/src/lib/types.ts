@@ -5,10 +5,22 @@ export interface User {
   last_login_at: string | null;
 }
 
+export interface HealthResponse {
+  status: string;
+  service: string;
+  boot_id?: string;
+  build_id?: string;
+}
+
 export interface HostMetrics {
   timestamp: string;
   hostname: string;
   platform: string;
+  arch?: string;
+  device_model?: string | null;
+  cpu_model?: string | null;
+  lan_ip?: string;
+  detected_ips?: Array<{ interface: string; ip: string }>;
   cpu_pct: number;
   cpu_per_core: number[];
   cpu_count: number;
@@ -165,6 +177,23 @@ export interface TaskRunItem {
   duration_ms: number | null;
 }
 
+export interface GitHubWebhookSummary {
+  event: string;
+  status: string;
+  deploy_status?: string | null;
+  branch?: string | null;
+  commit_sha?: string | null;
+  commit_message?: string | null;
+  pusher?: string | null;
+  run_id?: number | null;
+  action_label?: string | null;
+  exit_code?: number | null;
+  duration_ms?: number | null;
+  reason?: string | null;
+  received_at?: string | null;
+  finished_at?: string | null;
+}
+
 export interface GitHubRepoItem {
   id: number;
   full_name: string;
@@ -179,6 +208,18 @@ export interface GitHubRepoItem {
   behind_count: number;
   last_action_status: string | null;
   last_synced_at: string | null;
+  last_webhook?: GitHubWebhookSummary | null;
+}
+
+export interface GitHubRepoActivityResponse {
+  repo_id: number;
+  full_name: string;
+  branch: string;
+  deploy_task_id: number | null;
+  last_webhook: GitHubWebhookSummary | null;
+  deploys: TaskRunItem[];
+  workflow_runs: GitHubWorkflowRun[];
+  actions_error: string | null;
 }
 
 export interface GitHubIssueItem {

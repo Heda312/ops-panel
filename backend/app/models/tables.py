@@ -204,6 +204,10 @@ class GitHubRepo(SQLModel, table=True):
     behind_count: int = Field(default=0)
     last_action_status: str | None = Field(default=None, max_length=64)
     last_synced_at: datetime | None = Field(default=None)
+    last_webhook_json: dict[str, Any] | None = Field(
+        default=None,
+        sa_column=Column(JSON, nullable=True),
+    )
 
 
 class TaskRun(SQLModel, table=True):

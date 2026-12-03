@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from sqlmodel import select
+from sqlmodel import desc, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.database import get_session_factory
@@ -175,11 +175,92 @@ async def pull_and_rebuild_repo(
         return await task_engine.start_ephemeral_run(
             action_label=f"Rebuild Restart: {repo.linked_container}",
             action_type=ActionType.docker,
-            action_config={"container_name": repo.linked_container, "operation": "restart"},
+            action_config={
+                "container_name": repo.linked_container,
+                "operation": "restart",
+                "note": (
+                    f"[INFO] Repo '{repo.full_name}' has no deploy_task_id or local_path configured; "
+                    f"falling back to container restart for '{repo.linked_container}'. "
+                    "Edit the repo to attach a Deploy Task for full git pull & image rebuild."
+                ),
+            },
             triggered_by=triggered_by,
         )
 
     raise ValueError("Configure deploy_task_id, local_path, or linked_container on this repo first")
+
+
+async def get_repo_activity(session: AsyncSession, repo: GitHubRepo) -> dict[str, Any]:
+    """Return combined Webhook & Deploy run history alongside GitHub Actions CI workflow runs."""
+    recent_runs = list(
+        (await session.exec(select(TaskRun).order_by(desc(TaskRun.started_at)).limit(80))).all()
+    )
+    repo_name_lower = repo.full_name.lower()
+    repo_short_lower = repo.full_name.split("/")[-1].lower()
+    container_lower = (repo.linked_container or "").lower()
+    last_wh_run_id = (repo.last_webhook_json or {}).get("run_id")
+
+    deploys: list[dict[str, Any]] = []
+    for run in recent_runs:
+        label_lower = (run.action_label or "").lower()
+        is_match = (
+            (repo.deploy_task_id is not None and run.task_id == repo.deploy_task_id)
+            or (last_wh_run_id is not None and run.id == last_wh_run_id)
+            or (repo_name_lower in label_lower)
+            or (
+                bool(container_lower)
+                and container_lower in label_lower
+                and (
+                    run.triggered_by == TriggeredBy.webhook
+                    or "rebuild" in label_lower
+                    or "deploy" in label_lower
+                )
+            )
+            or (
+                repo_short_lower in label_lower
+                and (
+                    run.triggered_by == TriggeredBy.webhook
+                    or "rebuild" in label_lower
+                    or "deploy" in label_lower
+                )
+            )
+        )
+        if not is_match:
+            continue
+        deploys.append(
+            {
+                "id": run.id,
+                "task_id": run.task_id,
+                "action_label": run.action_label,
+                "triggered_by": run.triggered_by.value,
+                "status": run.status.value,
+                "exit_code": run.exit_code,
+                "duration_ms": run.duration_ms,
+                "started_at": run.started_at.isoformat() if run.started_at else None,
+                "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+                "output_tail": run.output_tail,
+            }
+        )
+        if len(deploys) >= 15:
+            break
+
+    workflow_runs: list[dict[str, Any]] = []
+    actions_error: str | None = None
+    try:
+        workflow_runs = await list_workflow_runs(session, repo)
+    except Exception as exc:
+        actions_error = str(exc)
+
+    return {
+        "repo_id": repo.id,
+        "full_name": repo.full_name,
+        "branch": repo.branch,
+        "deploy_task_id": repo.deploy_task_id,
+        "last_webhook": repo.last_webhook_json,
+        "deploys": deploys,
+        "workflow_runs": workflow_runs,
+        "actions_error": actions_error,
+    }
 
 
 async def list_workflow_runs(session: AsyncSession, repo: GitHubRepo) -> list[dict[str, Any]]:

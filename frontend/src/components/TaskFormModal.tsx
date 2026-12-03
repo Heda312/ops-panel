@@ -12,6 +12,7 @@ import { VoxelSelect } from "./VoxelSelect";
 interface TaskFormModalProps {
   open: boolean;
   editingTask: TaskItem | null;
+  lanIp: string;
   connections: ConnectionItem[];
   containers: ContainerItem[];
   onClose: () => void;
@@ -29,6 +30,7 @@ interface StreamFrame {
 export function TaskFormModal({
   open,
   editingTask,
+  lanIp,
   connections,
   containers,
   onClose,
@@ -151,16 +153,11 @@ export function TaskFormModal({
 
   useSSE<StreamFrame>({
     url: testRunId ? `/api/task-runs/${testRunId}/stream` : null,
-    eventName: "output",
     enabled: Boolean(testRunId) && !testDone,
-    onMessage: handleOutputFrame,
-  });
-
-  useSSE<StreamFrame>({
-    url: testRunId ? `/api/task-runs/${testRunId}/stream` : null,
-    eventName: "done",
-    enabled: Boolean(testRunId) && !testDone,
-    onMessage: handleDoneFrame,
+    events: {
+      output: handleOutputFrame,
+      done: handleDoneFrame,
+    },
   });
 
   if (!open) return null;
@@ -423,7 +420,7 @@ export function TaskFormModal({
                       value={httpUrl}
                       onChange={(e) => setHttpUrl(e.target.value)}
                       className="voxel-input font-metric text-xs"
-                      placeholder="http://192.168.1.6:8080/api/trigger"
+                      placeholder={`http://${lanIp}:8080/api/trigger`}
                     />
                   </div>
                 </div>

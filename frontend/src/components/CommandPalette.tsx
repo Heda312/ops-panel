@@ -13,6 +13,7 @@ import {
   Terminal,
   Workflow,
 } from "lucide-react";
+import { resolvePortUrl } from "../lib/host";
 import type { ContainerItem, PortMapEntry, TaskItem } from "../lib/types";
 import type { NavTab } from "./AppShell";
 
@@ -22,6 +23,7 @@ interface CommandPaletteProps {
   containers: ContainerItem[];
   tasks: TaskItem[];
   ports: PortMapEntry[];
+  lanIp: string;
   onNavigate: (tab: NavTab) => void;
   onSelectContainer: (c: ContainerItem) => void;
   onRunTask: (task: TaskItem) => void;
@@ -34,6 +36,7 @@ export function CommandPalette({
   containers,
   tasks,
   ports,
+  lanIp,
   onNavigate,
   onSelectContainer,
   onRunTask,
@@ -188,9 +191,12 @@ export function CommandPalette({
                     <Command.Item
                       key={`${p.port}-${p.protocol}`}
                       value={`port ${p.port} ${p.service_name}`}
-                      onSelect={() =>
-                        runAndClose(() => window.open(p.url!, "_blank", "noopener,noreferrer"))
-                      }
+                      onSelect={() => {
+                        const target = resolvePortUrl(p.port, lanIp, p.url);
+                        if (target) {
+                          runAndClose(() => window.open(target, "_blank", "noopener,noreferrer"));
+                        }
+                      }}
                       className="flex items-center justify-between gap-2 px-3 py-2 rounded-control text-sm font-semibold text-ink cursor-pointer aria-selected:bg-voxel-green-tint aria-selected:text-voxel-green-deep"
                     >
                       <span className="inline-flex items-center gap-2 truncate">

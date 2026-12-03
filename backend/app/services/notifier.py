@@ -13,10 +13,10 @@ import httpx
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.config import get_settings
 from app.database import get_session_factory
 from app.models.tables import Connection, ConnectionProvider, Monitor
 from app.security.vault import decrypt_dict
+from app.services.host_metrics import resolve_effective_lan_ip
 
 
 def _build_hermes_webhook_request(
@@ -138,7 +138,7 @@ async def test_connection_entry(conn: Connection) -> dict[str, Any]:
                 test_payload = {
                     "event": "connection_test",
                     "source": "ops-panel",
-                    "lan_ip": get_settings().lan_ip,
+                    "lan_ip": resolve_effective_lan_ip(),
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                 }
                 raw_body, headers = _build_hermes_webhook_request(test_payload, secret)
@@ -207,7 +207,7 @@ async def _send_to_connection(
         "title": title,
         "summary": summary,
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "lan_ip": get_settings().lan_ip,
+        "lan_ip": resolve_effective_lan_ip(),
         "error_tail_lines": error_lines[-15:],
         "context": context or {},
     }

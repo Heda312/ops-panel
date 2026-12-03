@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from collections.abc import AsyncGenerator
 from typing import Any
@@ -13,10 +14,12 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
+from app.config import ensure_deploy_log_dir
 from app.database import get_session
 from app.models.tables import GitHubRepo, RunStatus, TaskRun, TriggeredBy, User, utcnow
 from app.security.auth import get_current_user
 from app.services.docker_client import docker_service
+from app.services.task_engine import task_engine
 
 router = APIRouter(prefix="/api/containers", tags=["containers"])
 
@@ -123,9 +126,36 @@ async def container_action(
     session.add(run)
     await session.commit()
     await session.refresh(run)
+    assert run.id is not None
+
+    task_engine.publish_event(
+        "run_started",
+        {
+            "run_id": run.id,
+            "action_label": run.action_label,
+            "triggered_by": run.triggered_by.value,
+            "status": "running",
+        },
+    )
+
+    self_container = os.getenv("SELF_CONTAINER_NAME", "ops-panel")
+    _, _, restart_marker = task_engine._handoff_paths(run.id)
+    wrote_marker = False
+    if action == "restart" and name == self_container:
+        try:
+            ensure_deploy_log_dir()
+            restart_marker.write_text(f"container={name}\n", encoding="utf-8")
+            wrote_marker = True
+        except OSError:
+            pass
 
     try:
         res = await docker_service.perform_action(name, action)
+        if wrote_marker and restart_marker.is_file():
+            try:
+                restart_marker.unlink()
+            except OSError:
+                pass
         run.status = RunStatus.success
         run.exit_code = 0
         run.output_tail = f"Container {name} {action} -> {res.get('status')}"
@@ -133,8 +163,24 @@ async def container_action(
         run.duration_ms = int((time.perf_counter() - t0) * 1000)
         session.add(run)
         await session.commit()
+        task_engine.publish_event(
+            "run_finished",
+            {
+                "run_id": run.id,
+                "status": run.status.value,
+                "exit_code": 0,
+                "duration_ms": run.duration_ms,
+                "action_label": run.action_label,
+                "triggered_by": run.triggered_by.value,
+            },
+        )
         return {**res, "run_id": run.id}
     except NotFound:
+        if wrote_marker and restart_marker.is_file():
+            try:
+                restart_marker.unlink()
+            except OSError:
+                pass
         run.status = RunStatus.failed
         run.exit_code = 1
         run.output_tail = f"Container '{name}' not found"
@@ -142,11 +188,20 @@ async def container_action(
         run.duration_ms = int((time.perf_counter() - t0) * 1000)
         session.add(run)
         await session.commit()
+        task_engine.publish_event(
+            "run_finished",
+            {"run_id": run.id, "status": run.status.value, "exit_code": 1},
+        )
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Container '{name}' not found",
         )
     except (APIError, DockerException) as exc:
+        if wrote_marker and restart_marker.is_file():
+            try:
+                restart_marker.unlink()
+            except OSError:
+                pass
         run.status = RunStatus.failed
         run.exit_code = 1
         run.output_tail = f"Docker error: {exc}"
@@ -154,6 +209,10 @@ async def container_action(
         run.duration_ms = int((time.perf_counter() - t0) * 1000)
         session.add(run)
         await session.commit()
+        task_engine.publish_event(
+            "run_finished",
+            {"run_id": run.id, "status": run.status.value, "exit_code": 1},
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"Docker proxy error: {exc}",

@@ -25,7 +25,7 @@ from app.models.tables import (
 )
 from app.security.auth import get_current_user
 from app.services.docker_client import docker_service
-from app.services.host_metrics import host_metrics_collector
+from app.services.host_metrics import host_metrics_collector, resolve_effective_lan_ip
 from app.services.port_scanner import get_auto_port_map
 
 router = APIRouter(prefix="/api/system", tags=["system"])
@@ -110,7 +110,7 @@ async def get_overview_summary(
     repos_behind = [r for r in repos if r.behind_count > 0]
 
     return {
-        "lan_ip": settings.lan_ip,
+        "lan_ip": resolve_effective_lan_ip(),
         "timezone": settings.tz,
         "metrics": metrics,
         "docker_available": docker_info.get("docker_available", False),

@@ -13,6 +13,7 @@ import docker
 from docker.errors import APIError, DockerException, NotFound
 
 from app.config import get_settings
+from app.services.host_metrics import resolve_effective_lan_ip
 
 SENSITIVE_ENV_KEYWORDS = ("KEY", "SECRET", "TOKEN", "PASS", "PWD", "CREDENTIAL")
 ERROR_LOG_PATTERN = re.compile(
@@ -149,11 +150,12 @@ class DockerProxyService:
 
     def _list_containers_sync(self, include_ignored: bool = False) -> dict[str, Any]:
         settings = get_settings()
+        lan_ip = resolve_effective_lan_ip()
         client: docker.DockerClient | None = None
         try:
             client = self._get_client()
             raw_containers = client.containers.list(all=True)
-            items = [_serialize_container(c, settings.lan_ip) for c in raw_containers]
+            items = [_serialize_container(c, lan_ip) for c in raw_containers]
             if not include_ignored:
                 items = [c for c in items if not c["ignore"]]
             items.sort(key=lambda c: (c["status"] != "running", c["group"].lower(), c["name"]))
@@ -182,7 +184,7 @@ class DockerProxyService:
         return await asyncio.to_thread(self._list_containers_sync, include_ignored)
 
     def _inspect_container_sync(self, name: str) -> dict[str, Any]:
-        settings = get_settings()
+        lan_ip = resolve_effective_lan_ip()
         client: docker.DockerClient | None = None
         try:
             client = self._get_client()
@@ -192,7 +194,7 @@ class DockerProxyService:
             host_config = attrs.get("HostConfig") or {}
             net_settings = attrs.get("NetworkSettings") or {}
 
-            base = _serialize_container(container, settings.lan_ip)
+            base = _serialize_container(container, lan_ip)
             mounts = [
                 {
                     "type": m.get("Type"),

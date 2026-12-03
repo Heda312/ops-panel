@@ -523,3 +523,152 @@ async def test_github_actions_and_quick_issues_endpoints(authed_client: AsyncCli
         )
         assert closed.status_code == 200
         assert closed.json()["state"] == "closed"
+
+        activity = await authed_client.get(f"/api/github/repos/{repo_id}/activity")
+        assert activity.status_code == 200
+        act_body = activity.json()
+        assert act_body["repo_id"] == repo_id
+        assert len(act_body["workflow_runs"]) == 1
+        assert isinstance(act_body["deploys"], list)
+
+
+@pytest.mark.asyncio
+async def test_handoff_reconciliation_and_orphan_recovery(
+    authed_client: AsyncClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Startup & periodic reconciliation captures self-rebuild logs/exit code and resolves orphaned runs."""
+    from app.config import get_settings, resolve_deploy_log_dir
+    from app.database import get_session_factory
+    from app.models.tables import TaskRun, utcnow
+
+    monkeypatch.setenv("DEPLOY_LOG_DIR", str(tmp_path / "deploy-logs"))
+    get_settings.cache_clear()
+    log_dir = resolve_deploy_log_dir()
+    log_dir.mkdir(parents=True, exist_ok=True)
+
+    # Create a GitHub repo + deploy task to verify post-reconcile repo sync
+    conn_id = (
+        await authed_client.post(
+            "/api/connections",
+            json={"name": "GH Sync", "provider": "github", "config": {"token": "ghp_sync"}},
+        )
+    ).json()["id"]
+    task_id = (
+        await authed_client.post(
+            "/api/tasks",
+            json={
+                "name": "Deploy Ops Panel",
+                "action_type": "shell",
+                "action_config": {"command": "echo deploy", "timeout_sec": 300},
+                "trigger_type": "manual",
+                "trigger_config": {},
+            },
+        )
+    ).json()["id"]
+    repo_id = (
+        await authed_client.post(
+            "/api/github/repos",
+            json={
+                "full_name": "owner/ops-panel",
+                "branch": "master",
+                "linked_container": "ops-panel",
+                "connection_id": conn_id,
+            },
+        )
+    ).json()["id"]
+
+    # Update repo via PUT to attach deploy_task_id
+    updated_repo = await authed_client.put(
+        f"/api/github/repos/{repo_id}",
+        json={"deploy_task_id": task_id},
+    )
+    assert updated_repo.status_code == 200
+    assert updated_repo.json()["deploy_task_id"] == task_id
+
+    # Seed 3 running TaskRuns simulating container restart mid-execution
+    factory = get_session_factory()
+    async with factory() as db:
+        r_handoff = TaskRun(
+            task_id=task_id,
+            action_label="Deploy Ops Panel",
+            triggered_by=TriggeredBy.webhook,
+            status=RunStatus.running,
+            started_at=utcnow(),
+        )
+        r_restart = TaskRun(
+            task_id=None,
+            action_label="Rebuild Restart: ops-panel",
+            triggered_by=TriggeredBy.webhook,
+            status=RunStatus.running,
+            started_at=utcnow(),
+        )
+        r_orphan = TaskRun(
+            task_id=None,
+            action_label="Interrupted Job",
+            triggered_by=TriggeredBy.user,
+            status=RunStatus.running,
+            started_at=utcnow(),
+        )
+        db.add(r_handoff)
+        db.add(r_restart)
+        db.add(r_orphan)
+        await db.commit()
+        await db.refresh(r_handoff)
+        await db.refresh(r_restart)
+        await db.refresh(r_orphan)
+        assert r_handoff.id and r_restart.id and r_orphan.id
+
+    # Write handoff log + meta for r_handoff
+    (log_dir / f"run-{r_handoff.id}.log").write_text(
+        "[INFO] Pulling latest...\n[DEPLOY OK] ops-panel (master): aaa -> bbb\n",
+        encoding="utf-8",
+    )
+    (log_dir / f"run-{r_handoff.id}.meta").write_text(
+        "status=success\nexit_code=0\nproject=ops-panel\nbranch=master\nhead_sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n",
+        encoding="utf-8",
+    )
+    # Write self-restart marker for r_restart
+    (log_dir / f"run-{r_restart.id}.self_restart").write_text("container=ops-panel\n", encoding="utf-8")
+
+    reconciled = await task_engine.reconcile_runs(startup=True)
+    assert reconciled == 3
+
+    runs_map = {r["id"]: r for r in (await authed_client.get("/api/task-runs")).json()}
+    assert runs_map[r_handoff.id]["status"] == "success"
+    assert runs_map[r_handoff.id]["exit_code"] == 0
+    assert "[DEPLOY OK]" in runs_map[r_handoff.id]["output_tail"]
+
+    assert runs_map[r_restart.id]["status"] == "success"
+    assert runs_map[r_restart.id]["exit_code"] == 0
+    assert "restarted cleanly" in runs_map[r_restart.id]["output_tail"]
+
+    assert runs_map[r_orphan.id]["status"] == "failed"
+    assert "[INTERRUPTED]" in runs_map[r_orphan.id]["output_tail"]
+
+    # Verify GitHubRepo local SHA was updated automatically from handoff head_sha
+    repos_res = (await authed_client.get("/api/github/repos")).json()
+    matched_repo = next(r for r in repos_res if r["id"] == repo_id)
+    assert matched_repo["last_local_sha"] == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+
+@pytest.mark.asyncio
+async def test_api_key_update_endpoint(authed_client: AsyncClient) -> None:
+    """Owner can edit an issued Hermes API key's name, scopes, and active state."""
+    created = await authed_client.post(
+        "/api/api-keys",
+        json={"name": "Hermes V1", "scopes": ["read"]},
+    )
+    assert created.status_code == 201
+    key_id = created.json()["id"]
+
+    updated = await authed_client.put(
+        f"/api/api-keys/{key_id}",
+        json={"name": "Hermes V2", "scopes": ["read", "run_task"], "is_active": False},
+    )
+    assert updated.status_code == 200
+    body = updated.json()
+    assert body["name"] == "Hermes V2"
+    assert body["scopes"] == ["read", "run_task"]
+    assert body["is_active"] is False

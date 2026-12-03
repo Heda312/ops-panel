@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import platform
 import socket
@@ -12,8 +13,129 @@ from typing import Any
 
 import psutil
 
+from app.config import get_settings
+
 # Always bind psutil PROCFS_PATH to HOST_PROC for accurate host metrics inside Docker
 psutil.PROCFS_PATH = os.getenv("HOST_PROC", "/proc")
+
+_IGNORED_IFACE_PREFIXES = (
+    "lo",
+    "docker",
+    "br-",
+    "veth",
+    "virbr",
+    "cni",
+    "flannel",
+    "podman",
+    "kube",
+    "lxc",
+    "lxd",
+    "incus",
+    "cali",
+)
+_PREFERRED_LAN_PREFIXES = ("eth", "eno", "enp", "ens", "enx", "wlan", "wlp", "wlo", "en")
+_OVERLAY_PREFIXES = ("tailscale", "wg", "tun", "tap", "zt")
+_PLACEHOLDER_DMI_VALUES = {
+    "",
+    "to be filled by o.e.m.",
+    "default string",
+    "system product name",
+    "not specified",
+    "none",
+    "unknown",
+}
+
+
+def _classify_ipv4_interface(iface: str, ip_str: str) -> tuple[int, str] | None:
+    """Rank an IPv4 interface address for automatic host LAN IP discovery (lower score is better)."""
+    try:
+        addr = ipaddress.IPv4Address(ip_str)
+    except ValueError:
+        return None
+    if addr.is_loopback or addr.is_link_local or addr.is_unspecified or addr.is_multicast:
+        return None
+
+    lower = iface.lower()
+    if any(lower.startswith(prefix) for prefix in _IGNORED_IFACE_PREFIXES):
+        return None
+
+    is_overlay = any(lower.startswith(prefix) for prefix in _OVERLAY_PREFIXES)
+    is_lan_iface = any(lower.startswith(prefix) for prefix in _PREFERRED_LAN_PREFIXES)
+
+    if is_lan_iface and addr.is_private:
+        return (0, ip_str)
+    if not is_overlay and addr.is_private:
+        return (1, ip_str)
+    if is_lan_iface:
+        return (2, ip_str)
+    if is_overlay:
+        return (3, ip_str)
+    return (4, ip_str)
+
+
+def detect_host_ips() -> list[dict[str, str]]:
+    """Return active non-loopback, non-container-bridge IPv4 addresses on this host."""
+    candidates: list[tuple[int, str, str]] = []
+    try:
+        addrs = psutil.net_if_addrs()
+        stats = psutil.net_if_stats()
+    except Exception:
+        return []
+
+    for iface, addr_list in addrs.items():
+        if iface in stats and not stats[iface].isup:
+            continue
+        for entry in addr_list:
+            if entry.family != socket.AF_INET:
+                continue
+            ranked = _classify_ipv4_interface(iface, entry.address)
+            if ranked is not None:
+                score, ip_str = ranked
+                candidates.append((score, iface, ip_str))
+
+    candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+    seen: set[str] = set()
+    result: list[dict[str, str]] = []
+    for _score, iface, ip_str in candidates:
+        if ip_str in seen:
+            continue
+        seen.add(ip_str)
+        result.append({"interface": iface, "ip": ip_str})
+    return result
+
+
+def detect_lan_ip() -> str:
+    """Auto-detect the host's primary LAN IPv4 address (ignoring loopback and Docker bridges)."""
+    detected = detect_host_ips()
+    if detected:
+        return detected[0]["ip"]
+
+    # Fallback: probe default outbound route without sending packets
+    sock: socket.socket | None = None
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.settimeout(0.5)
+        sock.connect(("1.1.1.1", 80))
+        ip_str = sock.getsockname()[0]
+        if ip_str and not ip_str.startswith("127."):
+            return ip_str
+    except OSError:
+        pass
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+    return "127.0.0.1"
+
+
+def resolve_effective_lan_ip() -> str:
+    """Return configured LAN_IP if explicitly set, or auto-detect the current host's LAN IP."""
+    configured = (get_settings().lan_ip or "").strip()
+    if configured and configured.lower() != "auto":
+        return configured
+    return detect_lan_ip()
 
 
 class HostMetricsCollector:
@@ -241,6 +363,51 @@ class HostMetricsCollector:
         self._last_net_tx = tx_total
         return round(rx_rate, 1), round(tx_rate, 1), rx_total, tx_total
 
+    def _read_device_metadata(self) -> tuple[str | None, str | None]:
+        """Read host hardware model and CPU model from HOST_SYS/HOST_PROC without extra mounts."""
+        host_sys = Path(os.getenv("HOST_SYS", "/sys"))
+        host_proc = Path(os.getenv("HOST_PROC", "/proc"))
+
+        device_model: str | None = None
+        for rel_path in (
+            host_sys / "devices" / "virtual" / "dmi" / "id" / "product_name",
+            host_sys / "devices" / "virtual" / "dmi" / "id" / "board_name",
+            host_proc / "device-tree" / "model",
+        ):
+            try:
+                if rel_path.is_file():
+                    raw = rel_path.read_text(encoding="utf-8", errors="ignore").replace("\x00", "").strip()
+                    if raw.lower() not in _PLACEHOLDER_DMI_VALUES:
+                        device_model = raw
+                        break
+            except OSError:
+                continue
+
+        cpu_model: str | None = None
+        cpuinfo = host_proc / "cpuinfo"
+        try:
+            if cpuinfo.is_file():
+                fallback_hw: str | None = None
+                for line in cpuinfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if ":" not in line:
+                        continue
+                    key, val = line.split(":", 1)
+                    k = key.strip().lower()
+                    cleaned_val = val.strip()
+                    if not cleaned_val:
+                        continue
+                    if k == "model name":
+                        cpu_model = cleaned_val
+                        break
+                    if k == "hardware" and fallback_hw is None:
+                        fallback_hw = cleaned_val
+                if cpu_model is None and fallback_hw is not None:
+                    cpu_model = fallback_hw
+        except OSError:
+            pass
+
+        return device_model, cpu_model
+
     def collect(self) -> dict[str, Any]:
         """Capture a point-in-time snapshot of host hardware telemetry."""
         # Re-sync PROCFS_PATH if env changed at runtime (e.g. tests)
@@ -262,11 +429,19 @@ class HostMetricsCollector:
         rx_bps, tx_bps, rx_total, tx_total = self._read_network_rates()
         temp_c = self._read_cpu_temp_c()
         load_avg = self._read_load_average()
+        device_model, cpu_model = self._read_device_metadata()
+        detected_ips = detect_host_ips()
+        lan_ip = resolve_effective_lan_ip()
 
         return {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "hostname": socket.gethostname(),
             "platform": f"{platform.system()} {platform.release()}",
+            "arch": platform.machine(),
+            "device_model": device_model,
+            "cpu_model": cpu_model,
+            "lan_ip": lan_ip,
+            "detected_ips": detected_ips,
             "cpu_pct": cpu_total,
             "cpu_per_core": cpu_per_core,
             "cpu_count": len(cpu_per_core) or (os.cpu_count() or 1),

@@ -16,6 +16,7 @@ import {
   Thermometer,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { resolveAccessHost, resolvePortUrl } from "../lib/host";
 import { useSSE } from "../lib/sse";
 import { formatBytes, formatJakartaTime, formatRate, formatUptime } from "../lib/time";
 import type { ContainerItem, HostMetrics, OverviewResponse } from "../lib/types";
@@ -34,6 +35,7 @@ interface OverviewProps {
   onNavigate: (tab: NavTab) => void;
   onOpenQuickAdd: () => void;
   onPendingCountChange?: (count: number) => void;
+  onDataChanged?: () => void;
   refreshSignal: number;
 }
 
@@ -42,6 +44,7 @@ export function Overview({
   onNavigate,
   onOpenQuickAdd,
   onPendingCountChange,
+  onDataChanged,
   refreshSignal,
 }: OverviewProps) {
   const { pushToast } = useToast();
@@ -82,6 +85,7 @@ export function Overview({
     try {
       await api.resolveApproval(id, decision);
       pushToast("success", `Approval #${id} ${decision === "approve" ? "approved" : "rejected"}`);
+      onDataChanged?.();
       void loadOverview();
     } catch (err) {
       pushToast("error", err instanceof Error ? err.message : "Approval action failed");
@@ -93,6 +97,7 @@ export function Overview({
     try {
       const res = await api.pullRebuildGitHubRepo(repoId);
       pushToast("success", `Pull & Rebuild started (Run #${res.run_id})`);
+      onDataChanged?.();
       void loadOverview();
     } catch (err) {
       pushToast("error", err instanceof Error ? err.message : "Rebuild failed");
@@ -134,6 +139,8 @@ export function Overview({
   }
 
   const metrics = liveMetrics ?? overview?.metrics;
+  const effectiveLanIp = metrics?.lan_ip ?? overview?.lan_ip ?? "";
+  const accessHost = resolveAccessHost(effectiveLanIp);
   const incidentCount =
     (overview?.containers.issues.length ?? 0) + (overview?.monitors.down ?? 0);
   const allHealthy = incidentCount === 0;
@@ -183,14 +190,20 @@ export function Overview({
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2 flex-wrap">
                     <h1 className="text-xl font-extrabold text-ink truncate">
-                      {metrics?.hostname ?? "Linux Server"}
+                      {metrics?.hostname ?? "Linux Host"}
                     </h1>
                     <VoxelBadge tone="blue" mono>
-                      {overview?.lan_ip ?? "192.168.1.6"}
+                      {effectiveLanIp || accessHost}
                     </VoxelBadge>
+                    {metrics?.device_model && (
+                      <VoxelBadge tone="neutral">{metrics.device_model}</VoxelBadge>
+                    )}
                   </div>
                   <p className="text-xs text-ink-secondary font-metric mt-0.5 break-words">
-                    {metrics?.platform ?? "Linux"} &middot; TZ {overview?.timezone ?? "Asia/Jakarta"}
+                    {metrics?.platform ?? "Linux"}
+                    {metrics?.arch ? ` (${metrics.arch})` : ""}
+                    {" · "}TZ {overview?.timezone ?? "UTC"}
+                    {metrics?.cpu_model ? ` · ${metrics.cpu_model}` : ""}
                   </p>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 mt-2 text-xs font-metric text-ink-secondary">
                     <span className="inline-flex items-center gap-1 whitespace-nowrap">
@@ -303,7 +316,10 @@ export function Overview({
             {overview && overview.containers.items.length > 0 ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {overview.containers.items.map((c) => {
-                  const firstUrl = c.ports.find((p) => p.url)?.url;
+                  const firstPort = c.ports.find((p) => p.host_port || p.url);
+                  const firstUrl = firstPort
+                    ? resolvePortUrl(firstPort.host_port, effectiveLanIp, firstPort.url)
+                    : null;
                   const isRunning = c.status === "running";
                   return (
                     <div

@@ -1,5 +1,6 @@
-import { Fragment, useCallback, useEffect, useState, type FormEvent } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
+  AlertTriangle,
   Bot,
   CheckCircle2,
   CircleDot,
@@ -8,22 +9,27 @@ import {
   Edit3,
   ExternalLink,
   GitBranch,
+  GitCommitHorizontal,
   History,
   Play,
   Plus,
+  Radio,
   RefreshCw,
   RotateCw,
   ShieldAlert,
   Terminal,
   Trash2,
+  Webhook,
   Workflow,
   X,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { getRouteQueryParam, setRouteQueryParam } from "../lib/router";
 import { useSSE } from "../lib/sse";
 import { formatJakartaTime } from "../lib/time";
 import type {
   GitHubIssueItem,
+  GitHubRepoActivityResponse,
   GitHubRepoItem,
   GitHubWorkflowRun,
   TaskItem,
@@ -40,6 +46,8 @@ interface AutomationsProps {
   onOpenNewTask: () => void;
   onEditTask: (task: TaskItem) => void;
   onOpenAddRepo: () => void;
+  onEditRepo: (repo: GitHubRepoItem) => void;
+  onDataChanged?: () => void;
   refreshSignal: number;
 }
 
@@ -49,10 +57,14 @@ interface LiveStreamFrame {
   exit_code?: number | null;
 }
 
+type RepoActivityTab = "deploys" | "ci";
+
 export function Automations({
   onOpenNewTask,
   onEditTask,
   onOpenAddRepo,
+  onEditRepo,
+  onDataChanged,
   refreshSignal,
 }: AutomationsProps) {
   const { pushToast } = useToast();
@@ -60,16 +72,23 @@ export function Automations({
   const [repos, setRepos] = useState<GitHubRepoItem[]>([]);
   const [runs, setRuns] = useState<TaskRunItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [runFilter, setRunFilter] = useState<string>("all");
+  const [runFilter, setRunFilter] = useState<string>(() => getRouteQueryParam("runFilter") ?? "all");
   const [expandedRunId, setExpandedRunId] = useState<number | null>(null);
 
   // Live SSE Run Viewer
   const [liveRun, setLiveRun] = useState<{ id: number; label: string } | null>(null);
   const [liveLines, setLiveLines] = useState<string[]>([]);
   const [liveStatus, setLiveStatus] = useState<string>("running");
+  const liveConsoleEndRef = useRef<HTMLDivElement | null>(null);
 
-  // GitHub selected repo for Issues & Actions
-  const [selectedRepoId, setSelectedRepoId] = useState<number | null>(null);
+  // GitHub selected repo for Deploys/Webhooks, Actions CI & Quick Issues
+  const [selectedRepoId, setSelectedRepoId] = useState<number | null>(() => {
+    const raw = getRouteQueryParam("repo");
+    const parsed = raw ? Number(raw) : NaN;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  });
+  const [repoActivityTab, setRepoActivityTab] = useState<RepoActivityTab>("deploys");
+  const [repoActivity, setRepoActivity] = useState<GitHubRepoActivityResponse | null>(null);
   const [issues, setIssues] = useState<GitHubIssueItem[]>([]);
   const [actions, setActions] = useState<GitHubWorkflowRun[]>([]);
   const [githubPanelLoading, setGithubPanelLoading] = useState(false);
@@ -104,21 +123,25 @@ export function Automations({
   }, [loadAll, refreshSignal]);
 
   const loadGitHubDetails = useCallback(
-    async (repoId: number) => {
-      setGithubPanelLoading(true);
+    async (repoId: number, silent = false) => {
+      if (!silent) setGithubPanelLoading(true);
       try {
-        const [iss, acts] = await Promise.all([
-          api.getGitHubIssues(repoId, "open"),
-          api.getGitHubActions(repoId),
+        const [activityRes, issRes] = await Promise.all([
+          api.getGitHubRepoActivity(repoId),
+          api.getGitHubIssues(repoId, "open").catch(() => [] as GitHubIssueItem[]),
         ]);
-        setIssues(iss);
-        setActions(acts);
+        setRepoActivity(activityRes);
+        setActions(activityRes.workflow_runs);
+        setIssues(issRes);
       } catch (err) {
-        setIssues([]);
-        setActions([]);
-        pushToast("error", err instanceof Error ? err.message : "GitHub API fetch failed");
+        if (!silent) {
+          setRepoActivity(null);
+          setIssues([]);
+          setActions([]);
+          pushToast("error", err instanceof Error ? err.message : "GitHub activity fetch failed");
+        }
       } finally {
-        setGithubPanelLoading(false);
+        if (!silent) setGithubPanelLoading(false);
       }
     },
     [pushToast],
@@ -126,12 +149,39 @@ export function Automations({
 
   useEffect(() => {
     if (selectedRepoId) {
-      void loadGitHubDetails(selectedRepoId);
+      setRouteQueryParam("repo", String(selectedRepoId));
+      void loadGitHubDetails(selectedRepoId, refreshSignal > 0);
     } else {
+      setRepoActivity(null);
       setIssues([]);
       setActions([]);
     }
-  }, [selectedRepoId, loadGitHubDetails]);
+  }, [selectedRepoId, loadGitHubDetails, refreshSignal]);
+
+  // Auto-poll every 3s ONLY while at least one run is actively running (handles post-restart reconciliation)
+  const hasRunningRuns = useMemo(() => runs.some((r) => r.status === "running"), [runs]);
+
+  useEffect(() => {
+    if (!hasRunningRuns) return;
+    const timer = window.setInterval(() => {
+      void loadAll();
+      if (selectedRepoId) {
+        void loadGitHubDetails(selectedRepoId, true);
+      }
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [hasRunningRuns, loadAll, loadGitHubDetails, selectedRepoId]);
+
+  const handleRunFilterChange = (src: string) => {
+    setRunFilter(src);
+    setRouteQueryParam("runFilter", src === "all" ? null : src);
+  };
+
+  const openLiveViewerForRun = useCallback((run: { id: number; label: string; status: string }) => {
+    setLiveLines([]);
+    setLiveStatus(run.status === "running" ? "running" : run.status);
+    setLiveRun({ id: run.id, label: run.label });
+  }, []);
 
   const handleLiveOutput = useCallback((frame: LiveStreamFrame) => {
     if (frame.line !== undefined) {
@@ -143,32 +193,36 @@ export function Automations({
     (frame: LiveStreamFrame) => {
       setLiveStatus(frame.status ?? "finished");
       void loadAll();
+      if (selectedRepoId) {
+        void loadGitHubDetails(selectedRepoId, true);
+      }
     },
-    [loadAll],
+    [loadAll, loadGitHubDetails, selectedRepoId],
   );
 
+  // Single EventSource connection subscribing to both output & done frames
   useSSE<LiveStreamFrame>({
     url: liveRun ? `/api/task-runs/${liveRun.id}/stream` : null,
-    eventName: "output",
     enabled: Boolean(liveRun) && liveStatus === "running",
-    onMessage: handleLiveOutput,
+    events: {
+      output: handleLiveOutput,
+      done: handleLiveDone,
+    },
   });
 
-  useSSE<LiveStreamFrame>({
-    url: liveRun ? `/api/task-runs/${liveRun.id}/stream` : null,
-    eventName: "done",
-    enabled: Boolean(liveRun) && liveStatus === "running",
-    onMessage: handleLiveDone,
-  });
+  useEffect(() => {
+    if (liveRun && liveLines.length > 0) {
+      liveConsoleEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [liveRun, liveLines.length]);
 
   const handleRunTask = async (task: TaskItem) => {
     setBusyKey(`run:${task.id}`);
     try {
       const res = await api.runTask(task.id);
-      setLiveLines([]);
-      setLiveStatus("running");
-      setLiveRun({ id: res.run_id, label: task.name });
+      openLiveViewerForRun({ id: res.run_id, label: task.name, status: "running" });
       pushToast("info", `Started "${task.name}" (Run #${res.run_id})`);
+      onDataChanged?.();
     } catch (err) {
       pushToast("error", err instanceof Error ? err.message : "Failed to run task");
     } finally {
@@ -181,6 +235,7 @@ export function Automations({
     try {
       await api.updateTask(task.id, { enabled: !task.enabled });
       pushToast("success", `Task "${task.name}" ${task.enabled ? "disabled" : "enabled"}`);
+      onDataChanged?.();
       void loadAll();
     } catch (err) {
       pushToast("error", err instanceof Error ? err.message : "Toggle failed");
@@ -194,6 +249,7 @@ export function Automations({
     try {
       await api.deleteTask(task.id);
       pushToast("success", `Deleted task "${task.name}"`);
+      onDataChanged?.();
       void loadAll();
     } catch (err) {
       pushToast("error", err instanceof Error ? err.message : "Delete failed");
@@ -207,6 +263,7 @@ export function Automations({
     try {
       await api.syncGitHubRepo(repo.id);
       pushToast("success", `Synced ${repo.full_name}`);
+      onDataChanged?.();
       void loadAll();
       if (selectedRepoId === repo.id) {
         void loadGitHubDetails(repo.id);
@@ -222,10 +279,13 @@ export function Automations({
     setBusyKey(`rebuild:${repo.id}`);
     try {
       const res = await api.pullRebuildGitHubRepo(repo.id);
-      setLiveLines([]);
-      setLiveStatus("running");
-      setLiveRun({ id: res.run_id, label: `Pull & Rebuild: ${repo.full_name}` });
+      openLiveViewerForRun({
+        id: res.run_id,
+        label: `Pull & Rebuild: ${repo.full_name}`,
+        status: "running",
+      });
       pushToast("success", `Pull & Rebuild started (Run #${res.run_id})`);
+      onDataChanged?.();
     } catch (err) {
       pushToast("error", err instanceof Error ? err.message : "Pull & Rebuild failed");
     } finally {
@@ -238,6 +298,7 @@ export function Automations({
     try {
       await api.deleteGitHubRepo(repo.id);
       pushToast("success", `Removed ${repo.full_name}`);
+      onDataChanged?.();
       void loadAll();
     } catch (err) {
       pushToast("error", err instanceof Error ? err.message : "Remove failed");
@@ -294,8 +355,17 @@ export function Automations({
     }
   };
 
+  const taskById = useMemo(() => {
+    const map = new Map<number, TaskItem>();
+    for (const t of tasks) map.set(t.id, t);
+    return map;
+  }, [tasks]);
+
   const filteredRuns = runs.filter((r) => runFilter === "all" || r.triggered_by === runFilter);
   const selectedRepo = repos.find((r) => r.id === selectedRepoId) ?? null;
+  const runningCount = runs.filter((r) => r.status === "running").length;
+  const recentDeploys = repoActivity?.deploys ?? [];
+  const lastWebhook = repoActivity?.last_webhook ?? selectedRepo?.last_webhook ?? null;
 
   if (loading) {
     return (
@@ -318,8 +388,8 @@ export function Automations({
         <div className="min-w-0">
           <h1 className="text-2xl font-extrabold text-ink">Automations</h1>
           <p className="text-sm text-ink-secondary">
-            Zero-hardcode dynamic tasks, GitHub auto-deploy &amp; Quick Issues, and execution audit
-            history.
+            Zero-hardcode dynamic tasks, GitHub auto-deploy &amp; Quick Issues, and live execution
+            audit history.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -365,7 +435,7 @@ export function Automations({
               <X className="w-4 h-4" />
             </button>
           </div>
-          <div className="voxel-console max-h-52 overflow-auto p-3 text-xs space-y-0.5">
+          <div className="voxel-console max-h-60 overflow-auto p-3 text-xs space-y-0.5">
             {liveLines.length === 0 ? (
               <div className="text-[#C9BDAA]">Streaming output...</div>
             ) : (
@@ -375,6 +445,7 @@ export function Automations({
                 </div>
               ))
             )}
+            <div ref={liveConsoleEndRef} />
           </div>
         </VoxelCard>
       )}
@@ -428,6 +499,11 @@ export function Automations({
                       <Clock className="w-3 h-3" />
                       {cronExpr ? `cron ${cronExpr}` : task.trigger_type}
                     </VoxelBadge>
+                    {task.action_type === "shell" && Boolean(task.action_config?.timeout_sec) && (
+                      <VoxelBadge tone="neutral" mono>
+                        timeout {String(task.action_config.timeout_sec)}s
+                      </VoxelBadge>
+                    )}
                     {task.allow_agent && (
                       <VoxelBadge tone="green">
                         <Bot className="w-3 h-3" />
@@ -474,6 +550,7 @@ export function Automations({
                         variant="secondary"
                         onClick={() => onEditTask(task)}
                         title="Edit task"
+                        aria-label={`Edit task ${task.name}`}
                       >
                         <Edit3 className="w-3 h-3" />
                       </VoxelButton>
@@ -522,6 +599,13 @@ export function Automations({
               {repos.map((repo) => {
                 const isSelected = repo.id === selectedRepoId;
                 const webhookUrl = `${window.location.origin}/api/hooks/github/${repo.id}`;
+                const linkedTask = repo.deploy_task_id ? taskById.get(repo.deploy_task_id) : null;
+                const isRestartFallbackOnly =
+                  repo.webhook_configured &&
+                  !repo.deploy_task_id &&
+                  !repo.local_path &&
+                  Boolean(repo.linked_container);
+
                 return (
                   <div
                     key={repo.id}
@@ -552,6 +636,11 @@ export function Automations({
                             Synced
                           </VoxelBadge>
                         )}
+                        {linkedTask && (
+                          <VoxelBadge tone="blue" mono>
+                            Task: {linkedTask.name}
+                          </VoxelBadge>
+                        )}
                         {repo.last_action_status && (
                           <VoxelBadge
                             tone={
@@ -568,6 +657,17 @@ export function Automations({
                         )}
                       </div>
                     </div>
+
+                    {isRestartFallbackOnly && (
+                      <div className="flex items-start gap-2 p-2.5 rounded-control bg-sunny-amber-tint border border-[#F5D49B] text-[11px] font-semibold text-[#8A5605]">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        <span>
+                          No Deploy Task linked — webhooks will only restart{" "}
+                          <code className="font-metric">{repo.linked_container}</code> without
+                          rebuilding. Click Edit to attach a Deploy Task.
+                        </span>
+                      </div>
+                    )}
 
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-metric text-ink-secondary">
                       <span>
@@ -612,9 +712,20 @@ export function Automations({
                       </VoxelButton>
                       <VoxelButton
                         size="sm"
+                        variant="secondary"
+                        onClick={() => onEditRepo(repo)}
+                        title="Edit repository mapping"
+                        aria-label={`Edit repo ${repo.full_name}`}
+                      >
+                        <Edit3 className="w-3 h-3" />
+                        Edit
+                      </VoxelButton>
+                      <VoxelButton
+                        size="sm"
                         variant="ghost"
                         disabled={busyKey === `del-repo:${repo.id}`}
                         onClick={() => void handleDeleteRepo(repo)}
+                        aria-label={`Delete repo ${repo.full_name}`}
                       >
                         <Trash2 className="w-3.5 h-3.5 text-lava-coral" />
                       </VoxelButton>
@@ -623,25 +734,181 @@ export function Automations({
                 );
               })}
 
-              {/* Recent GitHub Actions for Selected Repo */}
+              {/* Combined Recent Deploys & Webhooks + GitHub Actions CI for Selected Repo */}
               {selectedRepo && (
-                <div className="pt-3 border-t border-border-voxel space-y-2.5">
+                <div className="pt-3 border-t border-border-voxel space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-ink-secondary min-w-0 truncate">
-                      Recent Actions — {selectedRepo.full_name}
-                    </h3>
-                    <VoxelButton
-                      size="sm"
-                      variant="secondary"
-                      disabled={busyKey === `rerun:${selectedRepo.id}`}
-                      onClick={() => void handleRerunAction(selectedRepo.id)}
-                    >
-                      <RotateCw className="w-3 h-3" />
-                      Re-run Latest
-                    </VoxelButton>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => setRepoActivityTab("deploys")}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-badge text-xs font-bold border transition-colors ${
+                          repoActivityTab === "deploys"
+                            ? "bg-voxel-green text-surface border-voxel-green-deep"
+                            : "bg-surface-muted/70 text-ink-secondary border-border-voxel hover:text-ink"
+                        }`}
+                      >
+                        <Webhook className="w-3 h-3" />
+                        Deploys &amp; Webhooks
+                        <span className="font-metric text-[10px] opacity-90">
+                          ({recentDeploys.length})
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRepoActivityTab("ci")}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-badge text-xs font-bold border transition-colors ${
+                          repoActivityTab === "ci"
+                            ? "bg-voxel-green text-surface border-voxel-green-deep"
+                            : "bg-surface-muted/70 text-ink-secondary border-border-voxel hover:text-ink"
+                        }`}
+                      >
+                        <Workflow className="w-3 h-3" />
+                        GitHub Actions CI
+                        <span className="font-metric text-[10px] opacity-90">
+                          ({actions.length})
+                        </span>
+                      </button>
+                    </div>
+                    {repoActivityTab === "ci" && (
+                      <VoxelButton
+                        size="sm"
+                        variant="secondary"
+                        disabled={busyKey === `rerun:${selectedRepo.id}` || actions.length === 0}
+                        onClick={() => void handleRerunAction(selectedRepo.id)}
+                      >
+                        <RotateCw className="w-3 h-3" />
+                        Re-run Latest
+                      </VoxelButton>
+                    )}
                   </div>
+
                   {githubPanelLoading ? (
-                    <SkeletonBlock className="h-16 w-full" />
+                    <SkeletonBlock className="h-20 w-full" />
+                  ) : repoActivityTab === "deploys" ? (
+                    <div className="space-y-2.5">
+                      {lastWebhook && (
+                        <div className="p-3 rounded-control bg-surface-muted/60 border border-border-voxel space-y-1.5 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-extrabold text-ink inline-flex items-center gap-1.5">
+                              <GitCommitHorizontal className="w-3.5 h-3.5 text-cube-blue" />
+                              Last Webhook ({lastWebhook.event})
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <VoxelBadge
+                                tone={
+                                  lastWebhook.deploy_status === "success" ||
+                                  lastWebhook.status === "ok"
+                                    ? "green"
+                                    : lastWebhook.deploy_status === "running"
+                                      ? "blue"
+                                      : lastWebhook.status === "ignored" ||
+                                          lastWebhook.status === "unconfigured"
+                                        ? "amber"
+                                        : "coral"
+                                }
+                                mono
+                              >
+                                {lastWebhook.deploy_status ?? lastWebhook.status}
+                              </VoxelBadge>
+                              {lastWebhook.run_id && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openLiveViewerForRun({
+                                      id: lastWebhook.run_id!,
+                                      label: lastWebhook.action_label ?? selectedRepo.full_name,
+                                      status: lastWebhook.deploy_status ?? "finished",
+                                    })
+                                  }
+                                  className="text-[11px] font-metric font-bold text-cube-blue hover:underline"
+                                >
+                                  Run #{lastWebhook.run_id}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          {lastWebhook.commit_message && (
+                            <div className="text-ink font-semibold truncate">
+                              {lastWebhook.commit_message}
+                            </div>
+                          )}
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-metric text-ink-secondary">
+                            {lastWebhook.branch && <span>branch: {lastWebhook.branch}</span>}
+                            {lastWebhook.commit_sha && (
+                              <span>&middot; {lastWebhook.commit_sha.slice(0, 7)}</span>
+                            )}
+                            {lastWebhook.pusher && <span>&middot; by {lastWebhook.pusher}</span>}
+                            {lastWebhook.received_at && (
+                              <span>&middot; {formatJakartaTime(lastWebhook.received_at)}</span>
+                            )}
+                          </div>
+                          {lastWebhook.reason && (
+                            <div className="text-[11px] text-ink-secondary">{lastWebhook.reason}</div>
+                          )}
+                        </div>
+                      )}
+
+                      {recentDeploys.length > 0 ? (
+                        <div className="divide-y divide-border-voxel border border-border-voxel rounded-control overflow-hidden">
+                          {recentDeploys.slice(0, 6).map((dep) => {
+                            const depTone =
+                              dep.status === "success"
+                                ? "green"
+                                : dep.status === "running"
+                                  ? "blue"
+                                  : "coral";
+                            return (
+                              <div
+                                key={dep.id}
+                                className="px-3 py-2 bg-surface flex flex-wrap items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="font-bold text-ink truncate">
+                                    #{dep.id} &middot; {dep.action_label}
+                                  </div>
+                                  <div className="font-metric text-[11px] text-ink-secondary truncate">
+                                    {dep.triggered_by} &middot; {formatJakartaTime(dep.started_at)}
+                                    {dep.duration_ms !== null
+                                      ? ` · ${(dep.duration_ms / 1000).toFixed(1)}s`
+                                      : ""}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <VoxelBadge tone={depTone} mono>
+                                    {dep.status}
+                                  </VoxelBadge>
+                                  <VoxelButton
+                                    size="sm"
+                                    variant="secondary"
+                                    onClick={() => {
+                                      if (dep.status === "running") {
+                                        openLiveViewerForRun({
+                                          id: dep.id,
+                                          label: dep.action_label,
+                                          status: "running",
+                                        });
+                                      } else {
+                                        setExpandedRunId(dep.id);
+                                      }
+                                    }}
+                                  >
+                                    <Terminal className="w-3 h-3" />
+                                    {dep.status === "running" ? "Live" : "Log"}
+                                  </VoxelButton>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <p className="text-xs text-ink-secondary">
+                          No webhook or deploy runs recorded for {selectedRepo.full_name} yet. Push
+                          to <code className="font-metric">{selectedRepo.branch}</code> or click{" "}
+                          <strong>Pull &amp; Rebuild</strong>.
+                        </p>
+                      )}
+                    </div>
                   ) : actions.length > 0 ? (
                     <div className="divide-y divide-border-voxel border border-border-voxel rounded-control overflow-hidden">
                       {actions.slice(0, 5).map((wf) => (
@@ -650,7 +917,15 @@ export function Automations({
                           className="px-3 py-2 bg-surface flex items-center justify-between gap-2 text-xs"
                         >
                           <div className="min-w-0 flex-1">
-                            <div className="font-bold text-ink truncate">{wf.name}</div>
+                            <a
+                              href={wf.html_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="font-bold text-ink hover:text-cube-blue inline-flex items-center gap-1 max-w-full"
+                            >
+                              <span className="truncate">{wf.name}</span>
+                              <ExternalLink className="w-3 h-3 shrink-0" />
+                            </a>
                             <div className="font-metric text-[11px] text-ink-secondary truncate">
                               {wf.head_branch} &middot; {wf.head_sha?.slice(0, 7)}
                             </div>
@@ -681,7 +956,11 @@ export function Automations({
                       ))}
                     </div>
                   ) : (
-                    <p className="text-xs text-ink-secondary">No workflow runs returned.</p>
+                    <p className="text-xs text-ink-secondary">
+                      {repoActivity?.actions_error
+                        ? `GitHub Actions API unavailable: ${repoActivity.actions_error}`
+                        : "No GitHub Actions workflows found (.github/workflows). Local webhook deploys appear under the Deploys & Webhooks tab."}
+                    </p>
                   )}
                 </div>
               )}
@@ -713,7 +992,10 @@ export function Automations({
 
           {selectedRepo ? (
             <div className="space-y-4">
-              <form onSubmit={handleCreateIssue} className="space-y-2.5 p-3 rounded-control bg-surface-muted/50 border border-border-voxel">
+              <form
+                onSubmit={handleCreateIssue}
+                className="space-y-2.5 p-3 rounded-control bg-surface-muted/50 border border-border-voxel"
+              >
                 <div className="space-y-1">
                   <label className="block text-xs font-bold text-ink">
                     New Issue on {selectedRepo.full_name}
@@ -764,7 +1046,9 @@ export function Automations({
                           rel="noreferrer"
                           className="text-xs font-bold text-ink hover:text-cube-blue inline-flex items-center gap-1 max-w-full min-w-0"
                         >
-                          <span className="font-metric text-ink-secondary shrink-0">#{iss.number}</span>
+                          <span className="font-metric text-ink-secondary shrink-0">
+                            #{iss.number}
+                          </span>
                           <span className="truncate">{iss.title}</span>
                           <ExternalLink className="w-3 h-3 shrink-0" />
                         </a>
@@ -805,9 +1089,13 @@ export function Automations({
       {/* SECTION 3: Execution Audit Log (task_runs) */}
       <VoxelCard className="voxel-enter space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <History className="w-5 h-5 text-ink-secondary" />
             <h2 className="text-lg font-extrabold text-ink">Execution Audit Log</h2>
+            <VoxelBadge tone={runningCount > 0 ? "blue" : "green"} mono>
+              <Radio className="w-3 h-3" />
+              {runningCount > 0 ? `${runningCount} running · Live` : "Live Sync"}
+            </VoxelBadge>
           </div>
 
           <div className="flex flex-wrap gap-1.5">
@@ -815,7 +1103,7 @@ export function Automations({
               <button
                 key={src}
                 type="button"
-                onClick={() => setRunFilter(src)}
+                onClick={() => handleRunFilterChange(src)}
                 className={`px-2.5 py-1 rounded-badge text-xs font-bold font-metric border ${
                   runFilter === src
                     ? "bg-voxel-green text-surface border-voxel-green-deep"
@@ -830,7 +1118,7 @@ export function Automations({
 
         {filteredRuns.length > 0 ? (
           <div className="overflow-x-auto border border-border-voxel rounded-control">
-            <table className="w-full min-w-[640px] text-left border-collapse text-xs">
+            <table className="w-full min-w-[660px] text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-surface-muted/80 text-ink-secondary font-bold border-b border-border-voxel">
                   <th className="py-2.5 px-3">Run</th>
@@ -867,13 +1155,32 @@ export function Automations({
                           </VoxelBadge>
                         </td>
                         <td className="py-2.5 px-3">
-                          <VoxelBadge tone={tone} mono>
-                            {run.status}
-                          </VoxelBadge>
+                          <div className="inline-flex items-center gap-1.5">
+                            <VoxelBadge tone={tone} mono>
+                              {run.status}
+                            </VoxelBadge>
+                            {run.status === "running" && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openLiveViewerForRun({
+                                    id: run.id,
+                                    label: run.action_label,
+                                    status: "running",
+                                  });
+                                }}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cube-blue-tint text-[#255FC4] border border-[#BFD6FB] font-metric text-[10px] font-bold hover:brightness-95"
+                              >
+                                <Terminal className="w-2.5 h-2.5" />
+                                Watch
+                              </button>
+                            )}
+                          </div>
                         </td>
                         <td className="py-2.5 px-3 font-metric text-ink-secondary">
                           code {run.exit_code ?? "-"} &middot;{" "}
-                          {run.duration_ms !== null ? `${run.duration_ms}ms` : "..."}
+                          {run.duration_ms !== null ? `${run.duration_ms}ms` : "running..."}
                         </td>
                         <td className="py-2.5 px-3 font-metric text-ink-secondary whitespace-nowrap">
                           {formatJakartaTime(run.started_at)}
@@ -881,9 +1188,30 @@ export function Automations({
                       </tr>
                       {expanded && (
                         <tr className="bg-canvas/50">
-                          <td colSpan={6} className="p-3">
-                            <pre className="voxel-console p-3 text-[11px] max-h-48 overflow-auto whitespace-pre-wrap break-all">
-                              {run.output_tail || "(No output captured)"}
+                          <td colSpan={6} className="p-3 space-y-2">
+                            {run.status === "running" && (
+                              <div className="flex items-center justify-between gap-2 text-[11px] text-ink-secondary">
+                                <span>
+                                  Execution in progress — incremental output updates automatically.
+                                </span>
+                                <VoxelButton
+                                  size="sm"
+                                  variant="secondary"
+                                  onClick={() =>
+                                    openLiveViewerForRun({
+                                      id: run.id,
+                                      label: run.action_label,
+                                      status: "running",
+                                    })
+                                  }
+                                >
+                                  <Terminal className="w-3 h-3" />
+                                  Open Live Stream
+                                </VoxelButton>
+                              </div>
+                            )}
+                            <pre className="voxel-console p-3 text-[11px] max-h-56 overflow-auto whitespace-pre-wrap break-all">
+                              {run.output_tail || "(No output captured yet)"}
                             </pre>
                           </td>
                         </tr>

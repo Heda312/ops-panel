@@ -14,6 +14,7 @@ from app.models.schemas import (
     ApiKeyCreate,
     ApiKeyCreated,
     ApiKeyPublic,
+    ApiKeyUpdate,
     ApprovalPublic,
     ConnectionCreate,
     ConnectionPublic,
@@ -251,6 +252,42 @@ async def create_api_key(
         created_at=record.created_at,
         plaintext_key=plaintext,
     )
+
+
+@router.put("/api/api-keys/{key_id}", response_model=ApiKeyPublic)
+async def update_api_key(
+    key_id: int,
+    body: ApiKeyUpdate,
+    _user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> ApiKeyPublic:
+    """Update an existing API key's label, granted scopes, or active status."""
+    record = await session.get(ApiKey, key_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="API key not found")
+
+    if body.name is not None:
+        record.name = body.name.strip()
+    if body.scopes is not None:
+        invalid = [s for s in body.scopes if s not in VALID_API_SCOPES]
+        if invalid:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Unsupported scope(s): {', '.join(invalid)}. "
+                    f"Valid: {', '.join(VALID_API_SCOPES)}"
+                ),
+            )
+        if not body.scopes:
+            raise HTTPException(status_code=400, detail="At least one scope is required")
+        record.scopes = list(dict.fromkeys(body.scopes))
+    if body.is_active is not None:
+        record.is_active = body.is_active
+
+    session.add(record)
+    await session.commit()
+    await session.refresh(record)
+    return _to_api_key_public(record)
 
 
 @router.delete("/api/api-keys/{key_id}")

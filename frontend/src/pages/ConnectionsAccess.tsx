@@ -4,6 +4,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Edit3,
   KeyRound,
   Lock,
   Plus,
@@ -12,6 +13,7 @@ import {
   ShieldCheck,
   Trash2,
   UserCog,
+  X,
   Zap,
 } from "lucide-react";
 import { api } from "../lib/api";
@@ -27,7 +29,9 @@ import { VoxelCard } from "../components/VoxelCard";
 interface ConnectionsAccessProps {
   user: User;
   onOpenAddConnection: () => void;
+  onEditConnection: (conn: ConnectionItem) => void;
   onPendingCountChange: (count: number) => void;
+  onDataChanged?: () => void;
   refreshSignal: number;
 }
 
@@ -42,7 +46,9 @@ const ALL_SCOPES = [
 export function ConnectionsAccess({
   user,
   onOpenAddConnection,
+  onEditConnection,
   onPendingCountChange,
+  onDataChanged,
   refreshSignal,
 }: ConnectionsAccessProps) {
   const { pushToast } = useToast();
@@ -57,6 +63,12 @@ export function ConnectionsAccess({
   const [selectedScopes, setSelectedScopes] = useState<string[]>(["read", "run_task"]);
   const [createdPlaintextKey, setCreatedPlaintextKey] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState(false);
+
+  // Edit API Key inline state
+  const [editingKeyId, setEditingKeyId] = useState<number | null>(null);
+  const [editKeyName, setEditKeyName] = useState("");
+  const [editKeyScopes, setEditKeyScopes] = useState<string[]>([]);
+  const [editKeyActive, setEditKeyActive] = useState(true);
 
   // Change password state
   const [currentPassword, setCurrentPassword] = useState("");
@@ -105,6 +117,7 @@ export function ConnectionsAccess({
     try {
       await api.deleteConnection(conn.id);
       pushToast("success", `Deleted connection "${conn.name}"`);
+      onDataChanged?.();
       void loadAll();
     } catch (err) {
       pushToast("error", err instanceof Error ? err.message : "Delete connection failed");
@@ -117,6 +130,42 @@ export function ConnectionsAccess({
     setSelectedScopes((prev) =>
       prev.includes(scopeId) ? prev.filter((s) => s !== scopeId) : [...prev, scopeId],
     );
+  };
+
+  const toggleEditKeyScope = (scopeId: string) => {
+    setEditKeyScopes((prev) =>
+      prev.includes(scopeId) ? prev.filter((s) => s !== scopeId) : [...prev, scopeId],
+    );
+  };
+
+  const startEditKey = (key: ApiKeyItem) => {
+    setEditingKeyId(key.id);
+    setEditKeyName(key.name);
+    setEditKeyScopes(key.scopes);
+    setEditKeyActive(key.is_active);
+  };
+
+  const handleSaveApiKey = async (keyId: number) => {
+    if (editKeyScopes.length === 0) {
+      pushToast("error", "Select at least one permission scope");
+      return;
+    }
+    setBusyKey(`save-key:${keyId}`);
+    try {
+      await api.updateApiKey(keyId, {
+        name: editKeyName.trim(),
+        scopes: editKeyScopes,
+        is_active: editKeyActive,
+      });
+      pushToast("success", `Updated API key "${editKeyName.trim()}"`);
+      setEditingKeyId(null);
+      onDataChanged?.();
+      void loadAll();
+    } catch (err) {
+      pushToast("error", err instanceof Error ? err.message : "Failed to update API key");
+    } finally {
+      setBusyKey(null);
+    }
   };
 
   const handleCreateApiKey = async (e: FormEvent) => {
@@ -134,6 +183,7 @@ export function ConnectionsAccess({
       setCreatedPlaintextKey(created.plaintext_key);
       setCopiedKey(false);
       pushToast("success", `Issued Scoped API Key "${created.name}"`);
+      onDataChanged?.();
       void loadAll();
     } catch (err) {
       pushToast("error", err instanceof Error ? err.message : "Failed to create API key");
@@ -147,6 +197,8 @@ export function ConnectionsAccess({
     try {
       await api.revokeApiKey(key.id);
       pushToast("success", `Revoked API key "${key.name}"`);
+      if (editingKeyId === key.id) setEditingKeyId(null);
+      onDataChanged?.();
       void loadAll();
     } catch (err) {
       pushToast("error", err instanceof Error ? err.message : "Revoke failed");
@@ -165,6 +217,7 @@ export function ConnectionsAccess({
           res.run_id ? ` (Run #${res.run_id})` : ""
         }`,
       );
+      onDataChanged?.();
       void loadAll();
     } catch (err) {
       pushToast("error", err instanceof Error ? err.message : "Approval resolution failed");
@@ -347,6 +400,15 @@ export function ConnectionsAccess({
                       </VoxelButton>
                       <VoxelButton
                         size="sm"
+                        variant="secondary"
+                        onClick={() => onEditConnection(conn)}
+                        title="Edit connection"
+                        aria-label={`Edit connection ${conn.name}`}
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </VoxelButton>
+                      <VoxelButton
+                        size="sm"
                         variant="ghost"
                         disabled={busyKey === `del-conn:${conn.id}`}
                         onClick={() => void handleDeleteConnection(conn)}
@@ -475,38 +537,131 @@ export function ConnectionsAccess({
 
           {apiKeys.length > 0 && (
             <div className="divide-y divide-border-voxel border border-border-voxel rounded-control overflow-hidden">
-              {apiKeys.map((k) => (
-                <div key={k.id} className="p-3 bg-surface space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1 break-words">
-                      <span className="font-bold text-xs text-ink">{k.name}</span>
-                      <span className="ml-2 font-metric text-[11px] text-ink-secondary">
-                        {k.key_prefix}••••
-                      </span>
-                    </div>
-                    <VoxelButton
-                      size="sm"
-                      variant="ghost"
-                      disabled={busyKey === `revoke:${k.id}`}
-                      onClick={() => void handleRevokeKey(k)}
-                      title="Revoke API Key"
-                      className="shrink-0"
-                    >
-                      <Trash2 className="w-3.5 h-3.5 text-lava-coral" />
-                    </VoxelButton>
+              {apiKeys.map((k) => {
+                const isEditing = editingKeyId === k.id;
+                return (
+                  <div key={k.id} className="p-3 bg-surface space-y-2">
+                    {isEditing ? (
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-extrabold text-ink">
+                            Edit API Key ({k.key_prefix}••••)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setEditingKeyId(null)}
+                            className="p-1 rounded hover:bg-surface-muted text-ink-secondary"
+                            aria-label="Cancel edit API key"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <input
+                          required
+                          value={editKeyName}
+                          onChange={(e) => setEditKeyName(e.target.value)}
+                          className="voxel-input text-xs"
+                          placeholder="Key label"
+                        />
+                        <div className="flex flex-wrap gap-1.5">
+                          {ALL_SCOPES.map((sc) => {
+                            const active = editKeyScopes.includes(sc.id);
+                            return (
+                              <button
+                                key={sc.id}
+                                type="button"
+                                onClick={() => toggleEditKeyScope(sc.id)}
+                                className={`px-2 py-0.5 rounded-badge text-[11px] font-metric font-bold border ${
+                                  active
+                                    ? "bg-voxel-green-tint text-voxel-green-deep border-[#B8E8CB]"
+                                    : "bg-surface-muted/60 text-ink-secondary border-border-voxel"
+                                }`}
+                              >
+                                {sc.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={editKeyActive}
+                              onChange={(e) => setEditKeyActive(e.target.checked)}
+                              className="accent-voxel-green"
+                            />
+                            {editKeyActive ? "Active" : "Disabled"}
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <VoxelButton
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => setEditingKeyId(null)}
+                            >
+                              Cancel
+                            </VoxelButton>
+                            <VoxelButton
+                              size="sm"
+                              variant="primary"
+                              disabled={busyKey === `save-key:${k.id}`}
+                              onClick={() => void handleSaveApiKey(k.id)}
+                            >
+                              Save
+                            </VoxelButton>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0 flex-1 break-words flex items-center gap-1.5 flex-wrap">
+                            <span className="font-bold text-xs text-ink">{k.name}</span>
+                            <span className="font-metric text-[11px] text-ink-secondary">
+                              {k.key_prefix}••••
+                            </span>
+                            {!k.is_active && (
+                              <VoxelBadge tone="amber" mono>
+                                disabled
+                              </VoxelBadge>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <VoxelButton
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => startEditKey(k)}
+                              title="Edit API Key"
+                              aria-label={`Edit API key ${k.name}`}
+                            >
+                              <Edit3 className="w-3 h-3" />
+                            </VoxelButton>
+                            <VoxelButton
+                              size="sm"
+                              variant="ghost"
+                              disabled={busyKey === `revoke:${k.id}`}
+                              onClick={() => void handleRevokeKey(k)}
+                              title="Revoke API Key"
+                              aria-label={`Revoke API key ${k.name}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5 text-lava-coral" />
+                            </VoxelButton>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {k.scopes.map((sc) => (
+                            <VoxelBadge key={sc} tone="blue" mono>
+                              {sc}
+                            </VoxelBadge>
+                          ))}
+                        </div>
+                        <div className="text-[11px] font-metric text-ink-secondary">
+                          Last used: {formatJakartaTime(k.last_used_at)}
+                        </div>
+                      </>
+                    )}
                   </div>
-                  <div className="flex flex-wrap gap-1">
-                    {k.scopes.map((sc) => (
-                      <VoxelBadge key={sc} tone="blue" mono>
-                        {sc}
-                      </VoxelBadge>
-                    ))}
-                  </div>
-                  <div className="text-[11px] font-metric text-ink-secondary">
-                    Last used: {formatJakartaTime(k.last_used_at)}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </VoxelCard>

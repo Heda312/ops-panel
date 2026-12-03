@@ -18,7 +18,8 @@ interface AppShellProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   user: User;
-  lanIp: string;
+  hostname: string;
+  displayHost: string;
   pendingApprovalCount: number;
   onOpenQuickAdd: () => void;
   onOpenCommandPalette: () => void;
@@ -37,13 +38,17 @@ export function AppShell({
   activeTab,
   onSelectTab,
   user,
-  lanIp,
+  hostname,
+  displayHost,
   pendingApprovalCount,
   onOpenQuickAdd,
   onOpenCommandPalette,
   onLogout,
   children,
 }: AppShellProps) {
+  const brandSubtitle =
+    hostname && hostname !== displayHost ? `${hostname} · ${displayHost}` : displayHost;
+
   return (
     <div className="min-h-[100dvh] voxel-canvas-bg flex flex-col">
       {/* Top Sticky Bar (z-100) */}
@@ -59,9 +64,11 @@ export function AppShell({
               <div className="w-9 h-9 rounded-control bg-voxel-green border-[1.5px] border-voxel-green-deep shadow-[0_3px_0_var(--green-deep)] flex items-center justify-center text-surface group-hover:-translate-y-0.5 transition-transform">
                 <Box className="w-5 h-5" />
               </div>
-              <div className="leading-tight">
+              <div className="leading-tight min-w-0">
                 <div className="text-base font-extrabold text-ink tracking-tight">Ops Panel</div>
-                <div className="text-[11px] font-metric text-ink-secondary">{lanIp}</div>
+                <div className="text-[11px] font-metric text-ink-secondary truncate max-w-[190px] sm:max-w-[240px]">
+                  {brandSubtitle}
+                </div>
               </div>
             </button>
 

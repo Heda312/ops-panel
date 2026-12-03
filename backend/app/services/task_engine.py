@@ -8,6 +8,8 @@ import os
 import signal
 import time
 from collections.abc import AsyncGenerator
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -15,11 +17,12 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from sqlmodel import select
 
-from app.config import get_settings
+from app.config import ensure_deploy_log_dir, get_settings, resolve_deploy_log_dir
 from app.database import get_session_factory
 from app.models.tables import (
     ActionType,
     Connection,
+    GitHubRepo,
     NotifyOn,
     RunStatus,
     Task,
@@ -38,6 +41,28 @@ from app.services.notifier import (
 )
 
 MAX_OUTPUT_TAIL_BYTES = 10 * 1024  # Hard cap: 10 KB persisted in SQLite
+HANDOFF_STALE_TIMEOUT_SEC = 1200  # 20 minutes max wait for external host deploy handoff
+
+
+def _as_utc(dt: datetime) -> datetime:
+    """Normalize naive or aware datetime to UTC aware datetime for safe arithmetic."""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _parse_handoff_meta(meta_path: Path) -> dict[str, str]:
+    """Parse simple key=value lines written by host_deploy_gate.sh into a dict."""
+    data: dict[str, str] = {}
+    try:
+        for raw_line in meta_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if "=" not in raw_line:
+                continue
+            key, val = raw_line.split("=", 1)
+            data[key.strip()] = val.strip()
+    except OSError:
+        return {}
+    return data
 
 
 def truncate_output_tail(text: str, max_bytes: int = MAX_OUTPUT_TAIL_BYTES) -> str:
@@ -116,11 +141,326 @@ class TaskEngine:
         self.scheduler: AsyncIOScheduler | None = None
         self.hub = RunStreamHub()
         self._active_tasks: set[asyncio.Task[Any]] = set()
+        self._active_run_ids: set[int] = set()
+        self._event_subscribers: list[asyncio.Queue[dict[str, Any]]] = []
         self._last_disk_alert_ts: float = 0.0
         self._known_unhealthy_containers: set[str] = set()
 
     def attach_scheduler(self, scheduler: AsyncIOScheduler) -> None:
         self.scheduler = scheduler
+
+    def publish_event(self, event_type: str, payload: dict[str, Any] | None = None) -> None:
+        """Broadcast a lightweight automation/audit event to live UI SSE subscribers."""
+        frame: dict[str, Any] = {"type": event_type, **(payload or {})}
+        for q in list(self._event_subscribers):
+            try:
+                q.put_nowait(frame)
+            except asyncio.QueueFull:
+                pass
+
+    async def subscribe_events(self) -> AsyncGenerator[dict[str, Any], None]:
+        """Yield live automation events (run_started, run_updated, run_finished, github_webhook)."""
+        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=200)
+        self._event_subscribers.append(q)
+        try:
+            while True:
+                item = await q.get()
+                yield item
+        finally:
+            if q in self._event_subscribers:
+                self._event_subscribers.remove(q)
+
+    def _handoff_paths(self, run_id: int) -> tuple[Path, Path, Path]:
+        """Return (log_path, meta_path, self_restart_marker) for a run_id."""
+        log_dir = resolve_deploy_log_dir()
+        return (
+            log_dir / f"run-{run_id}.log",
+            log_dir / f"run-{run_id}.meta",
+            log_dir / f"run-{run_id}.self_restart",
+        )
+
+    def has_handoff_files(self, run_id: int) -> bool:
+        """Check whether host deploy or self-restart handoff files exist for run_id."""
+        log_path, meta_path, restart_marker = self._handoff_paths(run_id)
+        return meta_path.is_file() or log_path.is_file() or restart_marker.is_file()
+
+    def read_handoff_log(self, run_id: int) -> str | None:
+        """Read trailing 10KB of host deploy log file for run_id if present."""
+        log_path, _meta_path, _restart_marker = self._handoff_paths(run_id)
+        if not log_path.is_file():
+            return None
+        try:
+            raw = log_path.read_text(encoding="utf-8", errors="replace")
+            return truncate_output_tail(raw)
+        except OSError:
+            return None
+
+    def _cleanup_handoff_files(self, run_id: int) -> None:
+        """Remove consumed deploy handoff artifacts for run_id."""
+        for path in self._handoff_paths(run_id):
+            try:
+                if path.is_file():
+                    path.unlink()
+            except OSError:
+                pass
+
+    async def _persist_partial_output(self, run_id: int, raw_output: str) -> None:
+        """Flush incremental output tail to SQLite while a run is still executing."""
+        capped = truncate_output_tail(raw_output)
+        try:
+            factory = get_session_factory()
+            async with factory() as db:
+                run = await db.get(TaskRun, run_id)
+                if run is not None and run.status == RunStatus.running:
+                    run.output_tail = capped
+                    db.add(run)
+                    await db.commit()
+        except Exception:
+            pass
+
+    async def _sync_repo_after_run(
+        self,
+        db: Any,
+        run: TaskRun,
+        head_sha: str | None = None,
+        project_hint: str | None = None,
+    ) -> None:
+        """Update linked GitHubRepo sync metadata and last_webhook status after a deploy run completes."""
+        try:
+            repos = list((await db.exec(select(GitHubRepo))).all())
+        except Exception:
+            return
+
+        matched: list[GitHubRepo] = []
+        for repo in repos:
+            if run.task_id is not None and repo.deploy_task_id == run.task_id:
+                matched.append(repo)
+                continue
+            if repo.full_name and repo.full_name.lower() in (run.action_label or "").lower():
+                matched.append(repo)
+                continue
+            if project_hint and (
+                (repo.linked_container and repo.linked_container == project_hint)
+                or repo.full_name.lower().endswith(f"/{project_hint.lower()}")
+            ):
+                matched.append(repo)
+                continue
+            if repo.last_webhook_json and repo.last_webhook_json.get("run_id") == run.id:
+                matched.append(repo)
+
+        changed = False
+        for repo in matched:
+            if head_sha and run.status == RunStatus.success:
+                repo.last_local_sha = head_sha
+                if repo.last_remote_sha and (
+                    repo.last_remote_sha == head_sha or repo.last_remote_sha.startswith(head_sha)
+                ):
+                    repo.behind_count = 0
+                repo.last_synced_at = utcnow()
+                changed = True
+
+            if repo.last_webhook_json and repo.last_webhook_json.get("run_id") == run.id:
+                wh = dict(repo.last_webhook_json)
+                wh["deploy_status"] = run.status.value
+                wh["exit_code"] = run.exit_code
+                wh["duration_ms"] = run.duration_ms
+                wh["finished_at"] = run.finished_at.isoformat() if run.finished_at else None
+                repo.last_webhook_json = wh
+                changed = True
+
+            if changed:
+                db.add(repo)
+
+        if changed:
+            await db.commit()
+
+    async def reconcile_runs(self, startup: bool = False) -> int:
+        """Reconcile running TaskRuns using deploy-log handoff files and recover orphaned runs."""
+        ensure_deploy_log_dir()
+        factory = get_session_factory()
+        updated_count = 0
+        now_utc = utcnow()
+
+        async with factory() as db:
+            running_runs = list(
+                (await db.exec(select(TaskRun).where(TaskRun.status == RunStatus.running))).all()
+            )
+            for run in running_runs:
+                if run.id is None or run.id in self._active_run_ids:
+                    continue
+
+                log_path, meta_path, restart_marker = self._handoff_paths(run.id)
+
+                # Case 1: Host deploy gate handoff metadata exists
+                if meta_path.is_file():
+                    meta = _parse_handoff_meta(meta_path)
+                    handoff_log = self.read_handoff_log(run.id)
+                    if handoff_log is not None and len(handoff_log) >= len(run.output_tail or ""):
+                        run.output_tail = handoff_log
+
+                    meta_status = meta.get("status", "").lower()
+                    if meta_status in ("success", "failed", "timeout", "cancelled"):
+                        status_map = {
+                            "success": RunStatus.success,
+                            "failed": RunStatus.failed,
+                            "timeout": RunStatus.timeout,
+                            "cancelled": RunStatus.cancelled,
+                        }
+                        run.status = status_map[meta_status]
+                        try:
+                            run.exit_code = int(meta.get("exit_code", "0"))
+                        except ValueError:
+                            run.exit_code = 0 if run.status == RunStatus.success else 1
+
+                        finished_dt = now_utc
+                        if meta.get("finished_epoch"):
+                            try:
+                                finished_dt = datetime.fromtimestamp(
+                                    float(meta["finished_epoch"]), tz=timezone.utc
+                                )
+                            except ValueError:
+                                finished_dt = now_utc
+                        run.finished_at = finished_dt
+                        elapsed_ms = int(
+                            max(0.0, (_as_utc(finished_dt) - _as_utc(run.started_at)).total_seconds())
+                            * 1000
+                        )
+                        run.duration_ms = elapsed_ms
+                        db.add(run)
+                        await db.commit()
+                        await db.refresh(run)
+
+                        await self._sync_repo_after_run(
+                            db,
+                            run,
+                            head_sha=meta.get("head_sha") or None,
+                            project_hint=meta.get("project") or None,
+                        )
+                        self._cleanup_handoff_files(run.id)
+                        self.hub.finish(
+                            run.id,
+                            {
+                                "run_id": run.id,
+                                "status": run.status.value,
+                                "exit_code": run.exit_code,
+                                "duration_ms": run.duration_ms,
+                            },
+                        )
+                        self.publish_event(
+                            "run_finished",
+                            {
+                                "run_id": run.id,
+                                "status": run.status.value,
+                                "exit_code": run.exit_code,
+                                "duration_ms": run.duration_ms,
+                                "action_label": run.action_label,
+                                "triggered_by": run.triggered_by.value,
+                            },
+                        )
+                        updated_count += 1
+                        continue
+
+                    # Still running externally: check staleness
+                    try:
+                        age_sec = time.time() - meta_path.stat().st_mtime
+                    except OSError:
+                        age_sec = 0.0
+                    if age_sec > HANDOFF_STALE_TIMEOUT_SEC:
+                        run.status = RunStatus.timeout
+                        run.exit_code = -9
+                        run.finished_at = now_utc
+                        run.duration_ms = int(
+                            max(0.0, (_as_utc(now_utc) - _as_utc(run.started_at)).total_seconds())
+                            * 1000
+                        )
+                        suffix = "[TIMEOUT] External deploy handoff exceeded maximum wait time."
+                        run.output_tail = truncate_output_tail(
+                            f"{run.output_tail}\n{suffix}" if run.output_tail else suffix
+                        )
+                        db.add(run)
+                        await db.commit()
+                        self._cleanup_handoff_files(run.id)
+                        self.publish_event(
+                            "run_finished",
+                            {
+                                "run_id": run.id,
+                                "status": run.status.value,
+                                "exit_code": run.exit_code,
+                            },
+                        )
+                        updated_count += 1
+                    else:
+                        # Persist latest live tail from host deploy log
+                        db.add(run)
+                        await db.commit()
+                        self.publish_event("run_updated", {"run_id": run.id, "status": "running"})
+                    continue
+
+                # Case 2: Self-restart marker (ops-panel restarted itself via Docker action)
+                if restart_marker.is_file():
+                    msg = "Container restarted cleanly (confirmed after ops-panel startup)."
+                    run.status = RunStatus.success
+                    run.exit_code = 0
+                    run.finished_at = now_utc
+                    run.duration_ms = int(
+                        max(0.0, (_as_utc(now_utc) - _as_utc(run.started_at)).total_seconds()) * 1000
+                    )
+                    run.output_tail = truncate_output_tail(
+                        f"{run.output_tail}\n{msg}" if run.output_tail else msg
+                    )
+                    db.add(run)
+                    await db.commit()
+                    await self._sync_repo_after_run(db, run)
+                    self._cleanup_handoff_files(run.id)
+                    self.publish_event(
+                        "run_finished",
+                        {
+                            "run_id": run.id,
+                            "status": run.status.value,
+                            "exit_code": 0,
+                            "duration_ms": run.duration_ms,
+                            "action_label": run.action_label,
+                            "triggered_by": run.triggered_by.value,
+                        },
+                    )
+                    updated_count += 1
+                    continue
+
+                # Case 3: Orphaned running record with no active task or handoff file
+                age_from_start = (_as_utc(now_utc) - _as_utc(run.started_at)).total_seconds()
+                if startup or age_from_start > 15.0:
+                    handoff_log = self.read_handoff_log(run.id)
+                    if handoff_log:
+                        run.output_tail = handoff_log
+                    note = (
+                        "[INTERRUPTED] Execution ended before reporting final status "
+                        "(ops-panel container restarted or process was terminated)."
+                    )
+                    run.status = RunStatus.failed
+                    run.exit_code = -1
+                    run.finished_at = now_utc
+                    run.duration_ms = int(max(0.0, age_from_start) * 1000)
+                    run.output_tail = truncate_output_tail(
+                        f"{run.output_tail}\n{note}" if run.output_tail else note
+                    )
+                    db.add(run)
+                    await db.commit()
+                    await self._sync_repo_after_run(db, run)
+                    self._cleanup_handoff_files(run.id)
+                    self.publish_event(
+                        "run_finished",
+                        {
+                            "run_id": run.id,
+                            "status": run.status.value,
+                            "exit_code": run.exit_code,
+                            "duration_ms": run.duration_ms,
+                            "action_label": run.action_label,
+                            "triggered_by": run.triggered_by.value,
+                        },
+                    )
+                    updated_count += 1
+
+        return updated_count
 
     async def drain_active_tasks(self, timeout: float = 5.0) -> None:
         """Await or cancel any in-flight background task runs before shutdown."""
@@ -224,7 +564,7 @@ class TaskEngine:
         run_id: int,
         action_config: dict[str, Any],
     ) -> tuple[RunStatus, int | None, str]:
-        """Run a shell command with mandatory timeout_sec (default 60s) and SIGTERM->SIGKILL."""
+        """Run a shell command with timeout_sec, incremental log flush, and SIGTERM->SIGKILL."""
         command = str(action_config.get("command") or "").strip()
         if not command:
             return RunStatus.failed, 1, "Shell task missing 'command' in action_config."
@@ -236,10 +576,16 @@ class TaskEngine:
         except (TypeError, ValueError):
             timeout_sec = 60
 
+        deploy_log_dir = ensure_deploy_log_dir()
+        sub_env = dict(os.environ)
+        sub_env["OPS_RUN_ID"] = str(run_id)
+        sub_env["OPS_DEPLOY_LOG_DIR"] = str(deploy_log_dir)
+
         kwargs: dict[str, Any] = {
             "stdout": asyncio.subprocess.PIPE,
             "stderr": asyncio.subprocess.STDOUT,
             "cwd": cwd,
+            "env": sub_env,
         }
         if os.name != "nt":
             kwargs["start_new_session"] = True
@@ -249,6 +595,8 @@ class TaskEngine:
 
         async def _consume() -> None:
             assert proc.stdout is not None
+            last_flush = time.monotonic()
+            pending_lines = 0
             while True:
                 raw_line = await proc.stdout.readline()
                 if not raw_line:
@@ -256,6 +604,12 @@ class TaskEngine:
                 line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
                 output_chunks.append(line)
                 self.hub.publish(run_id, {"type": "log", "line": line})
+                pending_lines += 1
+                now_ts = time.monotonic()
+                if pending_lines >= 15 or (now_ts - last_flush) >= 1.5:
+                    await self._persist_partial_output(run_id, "\n".join(output_chunks))
+                    last_flush = now_ts
+                    pending_lines = 0
 
         reader_task = asyncio.create_task(_consume())
         try:
@@ -275,6 +629,15 @@ class TaskEngine:
             output_chunks.append(timeout_msg)
             self.hub.publish(run_id, {"type": "log", "line": timeout_msg})
             return RunStatus.timeout, -9, "\n".join(output_chunks)
+        except asyncio.CancelledError:
+            reader_task.cancel()
+            try:
+                await reader_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            if output_chunks:
+                await self._persist_partial_output(run_id, "\n".join(output_chunks))
+            raise
 
     async def _execute_http(
         self,
@@ -350,21 +713,54 @@ class TaskEngine:
         """Execute a Docker container lifecycle action via docker-socket-proxy."""
         container_name = str(action_config.get("container_name") or "").strip()
         operation = str(action_config.get("operation") or "restart").strip().lower()
+        note = str(action_config.get("note") or "").strip()
         if not container_name:
             return RunStatus.failed, 1, "Docker task missing 'container_name'."
         if operation not in ("start", "stop", "restart"):
             return RunStatus.failed, 1, f"Unsupported Docker operation: {operation}"
 
-        self.hub.publish(run_id, {"type": "log", "line": f"Docker {operation} -> {container_name}"})
+        pre_lines: list[str] = []
+        if note:
+            pre_lines.append(note)
+            self.hub.publish(run_id, {"type": "log", "line": note})
+        start_line = f"Docker {operation} -> {container_name}"
+        pre_lines.append(start_line)
+        self.hub.publish(run_id, {"type": "log", "line": start_line})
+        await self._persist_partial_output(run_id, "\n".join(pre_lines))
+
+        # Write a self-restart marker if ops-panel is about to restart itself
+        self_container = os.getenv("SELF_CONTAINER_NAME", "ops-panel")
+        _, _, restart_marker = self._handoff_paths(run_id)
+        wrote_marker = False
+        if operation == "restart" and container_name == self_container:
+            try:
+                ensure_deploy_log_dir()
+                restart_marker.write_text(f"container={container_name}\n", encoding="utf-8")
+                wrote_marker = True
+            except OSError:
+                pass
+
         try:
             res = await docker_service.perform_action(container_name, operation)
+            if wrote_marker and restart_marker.is_file():
+                try:
+                    restart_marker.unlink()
+                except OSError:
+                    pass
             msg = f"Container '{container_name}' {operation} succeeded (status: {res.get('status')})"
+            pre_lines.append(msg)
             self.hub.publish(run_id, {"type": "log", "line": msg})
-            return RunStatus.success, 0, msg
+            return RunStatus.success, 0, "\n".join(pre_lines)
         except Exception as exc:
+            if wrote_marker and restart_marker.is_file():
+                try:
+                    restart_marker.unlink()
+                except OSError:
+                    pass
             msg = f"Docker {operation} failed for '{container_name}': {exc}"
+            pre_lines.append(msg)
             self.hub.publish(run_id, {"type": "log", "line": msg})
-            return RunStatus.failed, 1, msg
+            return RunStatus.failed, 1, "\n".join(pre_lines)
 
     async def _run_execution_pipeline(
         self,
@@ -379,7 +775,17 @@ class TaskEngine:
     ) -> TaskRun:
         """Execute task action, persist output tail (<=10KB), publish SSE done, and dispatch alerts."""
         t0 = time.perf_counter()
+        self._active_run_ids.add(run_id)
         self.hub.start_run(run_id)
+        self.publish_event(
+            "run_started",
+            {
+                "run_id": run_id,
+                "action_label": action_label,
+                "triggered_by": triggered_by.value,
+                "status": "running",
+            },
+        )
         try:
             if action_type == ActionType.shell:
                 run_status, exit_code, raw_output = await self._execute_shell(run_id, action_config)
@@ -399,9 +805,40 @@ class TaskEngine:
                 if restart_status != RunStatus.success:
                     run_status = restart_status
                     exit_code = restart_code
+        except asyncio.CancelledError:
+            self._active_run_ids.discard(run_id)
+            # If a host deploy handoff or self-restart marker exists, keep status='running'
+            # so the restarted ops-panel instance finishes reconciling logs and exit status.
+            if not self.has_handoff_files(run_id):
+                duration_ms = int((time.perf_counter() - t0) * 1000)
+                factory = get_session_factory()
+                try:
+                    async with factory() as db:
+                        run = await db.get(TaskRun, run_id)
+                        if run is not None and run.status == RunStatus.running:
+                            run.status = RunStatus.cancelled
+                            run.exit_code = -15
+                            run.finished_at = utcnow()
+                            run.duration_ms = duration_ms
+                            suffix = "[CANCELLED] Execution interrupted during service shutdown."
+                            run.output_tail = truncate_output_tail(
+                                f"{run.output_tail}\n{suffix}" if run.output_tail else suffix
+                            )
+                            db.add(run)
+                            await db.commit()
+                except Exception:
+                    pass
+            raise
         except Exception as exc:
             run_status, exit_code, raw_output = RunStatus.failed, 1, f"Unhandled execution error: {exc}"
             self.hub.publish(run_id, {"type": "log", "line": raw_output})
+
+        # Merge any richer log / head_sha captured by host_deploy_gate.sh on normal completion
+        _log_path, meta_path, _restart_marker = self._handoff_paths(run_id)
+        handoff_meta = _parse_handoff_meta(meta_path) if meta_path.is_file() else {}
+        handoff_log = self.read_handoff_log(run_id)
+        if handoff_log and len(handoff_log) > len(raw_output or ""):
+            raw_output = handoff_log
 
         duration_ms = int((time.perf_counter() - t0) * 1000)
         capped_tail = truncate_output_tail(raw_output)
@@ -419,6 +856,16 @@ class TaskEngine:
             await db.commit()
             await db.refresh(run)
 
+            await self._sync_repo_after_run(
+                db,
+                run,
+                head_sha=handoff_meta.get("head_sha") or None,
+                project_hint=handoff_meta.get("project") or None,
+            )
+
+        self._cleanup_handoff_files(run_id)
+        self._active_run_ids.discard(run_id)
+
         self.hub.finish(
             run_id,
             {
@@ -426,6 +873,17 @@ class TaskEngine:
                 "status": run_status.value,
                 "exit_code": exit_code,
                 "duration_ms": duration_ms,
+            },
+        )
+        self.publish_event(
+            "run_finished",
+            {
+                "run_id": run_id,
+                "status": run_status.value,
+                "exit_code": exit_code,
+                "duration_ms": duration_ms,
+                "action_label": action_label,
+                "triggered_by": triggered_by.value,
             },
         )
 
@@ -477,6 +935,8 @@ class TaskEngine:
             await db.commit()
             await db.refresh(run)
             assert run.id is not None
+            self._active_run_ids.add(run.id)
+            self.hub.start_run(run.id)
 
             coro = self._run_execution_pipeline(
                 run_id=run.id,
@@ -519,6 +979,8 @@ class TaskEngine:
             await db.commit()
             await db.refresh(run)
             assert run.id is not None
+            self._active_run_ids.add(run.id)
+            self.hub.start_run(run.id)
 
         coro = self._run_execution_pipeline(
             run_id=run.id,
