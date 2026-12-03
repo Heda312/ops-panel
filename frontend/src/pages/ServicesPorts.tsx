@@ -15,7 +15,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { api } from "../lib/api";
-import { resolveAccessHost, resolvePortUrl } from "../lib/host";
+import { formatUrlLabel, resolveHostLanIp, resolvePortUrl } from "../lib/host";
+import { useI18n } from "../lib/i18n";
 import { getRouteQueryParam, setRouteQueryParam } from "../lib/router";
 import { formatJakartaTime } from "../lib/time";
 import type { ContainerItem, MonitorItem, PortMapResponse } from "../lib/types";
@@ -28,6 +29,7 @@ import { VoxelCard } from "../components/VoxelCard";
 
 interface ServicesPortsProps {
   onSelectContainer: (c: ContainerItem) => void;
+  onEditService: (c: ContainerItem) => void;
   onOpenAddMonitor: () => void;
   onEditMonitor: (mon: MonitorItem) => void;
   onDataChanged?: () => void;
@@ -36,12 +38,14 @@ interface ServicesPortsProps {
 
 export function ServicesPorts({
   onSelectContainer,
+  onEditService,
   onOpenAddMonitor,
   onEditMonitor,
   onDataChanged,
   refreshSignal,
 }: ServicesPortsProps) {
   const { pushToast } = useToast();
+  const { t } = useI18n();
   const [containers, setContainers] = useState<ContainerItem[]>([]);
   const [dockerAvailable, setDockerAvailable] = useState(true);
   const [dockerError, setDockerError] = useState<string | null>(null);
@@ -90,7 +94,8 @@ export function ServicesPorts({
         q &&
         !c.display_name.toLowerCase().includes(q) &&
         !c.name.toLowerCase().includes(q) &&
-        !c.image.toLowerCase().includes(q)
+        !c.image.toLowerCase().includes(q) &&
+        !(c.custom_url ?? "").toLowerCase().includes(q)
       ) {
         return false;
       }
@@ -181,27 +186,27 @@ export function ServicesPorts({
   }
 
   const effectiveLanIp = portMap?.lan_ip ?? "";
-  const accessHost = resolveAccessHost(effectiveLanIp);
+  const hostLanIp = resolveHostLanIp(effectiveLanIp);
 
   return (
     <div className="space-y-6">
       {/* Header Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-2xl font-extrabold text-ink">Services &amp; Ports</h1>
+          <h1 className="text-2xl font-extrabold text-ink">{t("services.title")}</h1>
           <p className="text-sm text-ink-secondary">
-            Docker auto-discovery, manual LAN health checks, and live listening port map on{" "}
-            <span className="font-metric font-bold text-ink">{accessHost}</span>
+            {t("services.subtitle")}{" "}
+            <span className="font-metric font-bold text-ink">{hostLanIp}</span>
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <VoxelButton size="sm" variant="secondary" onClick={() => void loadAll()}>
             <RefreshCw className="w-3.5 h-3.5" />
-            Refresh
+            {t("common.refresh")}
           </VoxelButton>
           <VoxelButton size="sm" variant="primary" onClick={onOpenAddMonitor}>
             <Plus className="w-3.5 h-3.5" />
-            Add Monitor
+            {t("services.addMonitor")}
           </VoxelButton>
         </div>
       </div>
@@ -211,9 +216,11 @@ export function ServicesPorts({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 flex-wrap min-w-0">
             <Box className="w-5 h-5 text-cube-blue shrink-0" />
-            <h2 className="text-lg font-extrabold text-ink">Docker Containers</h2>
+            <h2 className="text-lg font-extrabold text-ink">{t("services.dockerContainers")}</h2>
             <VoxelBadge tone={dockerAvailable ? "green" : "amber"} mono>
-              {dockerAvailable ? `${containers.length} discovered` : "Proxy Offline"}
+              {dockerAvailable
+                ? t("services.discovered", { count: containers.length })
+                : t("services.proxyOffline")}
             </VoxelBadge>
           </div>
 
@@ -224,7 +231,7 @@ export function ServicesPorts({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search containers..."
+                placeholder={t("services.searchContainers")}
                 className="voxel-input pl-8 py-1.5 text-xs"
               />
             </div>
@@ -235,7 +242,7 @@ export function ServicesPorts({
                 onChange={(e) => setIncludeIgnored(e.target.checked)}
                 className="rounded border-border-voxel accent-voxel-green"
               />
-              Show ignored
+              {t("services.showIgnored")}
             </label>
           </div>
         </div>
@@ -301,29 +308,49 @@ export function ServicesPorts({
                     </VoxelBadge>
                   </div>
 
-                  {/* Ports & Sync Badges */}
+                  {/* Custom Domain Website & Local LAN Port Badges */}
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {c.custom_url && (
+                      <a
+                        href={c.custom_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        title={c.custom_url}
+                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-badge bg-voxel-green-tint text-voxel-green-deep border border-[#B8E8CB] font-metric text-[11px] font-bold hover:brightness-95 max-w-full"
+                      >
+                        <Globe className="w-3 h-3 shrink-0" />
+                        <span className="truncate max-w-[220px]">
+                          {formatUrlLabel(c.custom_url)}
+                        </span>
+                        <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                      </a>
+                    )}
                     {c.github_sync && c.github_sync.behind_count > 0 && (
                       <VoxelBadge tone="amber" mono>
-                        Behind {c.github_sync.behind_count} commits
+                        {t("services.behindCommits", { count: c.github_sync.behind_count })}
                       </VoxelBadge>
                     )}
                     {c.ports
                       .filter((p) => p.host_port)
                       .slice(0, 4)
-                      .map((p, idx) => (
-                        <a
-                          key={idx}
-                          href={resolvePortUrl(p.host_port, effectiveLanIp, p.url) ?? "#"}
-                          target="_blank"
-                          rel="noreferrer"
-                          onClick={(e) => e.stopPropagation()}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-badge bg-cube-blue-tint text-[#255FC4] border border-[#BFD6FB] font-metric text-[11px] font-semibold hover:brightness-95"
-                        >
-                          :{p.host_port}
-                          <ExternalLink className="w-2.5 h-2.5" />
-                        </a>
-                      ))}
+                      .map((p, idx) => {
+                        const lanUrl = resolvePortUrl(p.host_port, effectiveLanIp, p.url) ?? "#";
+                        return (
+                          <a
+                            key={idx}
+                            href={lanUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            title={t("services.lanPortLink", { url: lanUrl })}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-badge bg-cube-blue-tint text-[#255FC4] border border-[#BFD6FB] font-metric text-[11px] font-semibold hover:brightness-95"
+                          >
+                            :{p.host_port}
+                            <ExternalLink className="w-2.5 h-2.5" />
+                          </a>
+                        );
+                      })}
                   </div>
 
                   {/* Quick Inline Actions */}
@@ -332,9 +359,19 @@ export function ServicesPorts({
                     onClick={(e) => e.stopPropagation()}
                   >
                     <span className="text-[11px] font-semibold text-ink-secondary">
-                      Click card for Live Logs &amp; Env
+                      {t("services.clickCardHint")}
                     </span>
                     <div className="flex items-center gap-1.5 shrink-0">
+                      <VoxelButton
+                        size="sm"
+                        variant="secondary"
+                        disabled={busyKey !== null}
+                        onClick={() => onEditService(c)}
+                        title={t("services.editServiceTitle")}
+                        aria-label={`Configure service ${c.name}`}
+                      >
+                        <Edit3 className="w-3 h-3" />
+                      </VoxelButton>
                       {!isRunning && (
                         <VoxelButton
                           size="sm"
@@ -374,8 +411,8 @@ export function ServicesPorts({
         ) : (
           <EmptyState
             icon={Box}
-            title="No containers match this filter"
-            description="Containers exposed through docker-socket-proxy appear here automatically with optional panel.* labels."
+            title={t("services.noContainersMatchTitle")}
+            description={t("services.noContainersMatchDesc")}
           />
         )}
       </VoxelCard>
@@ -386,11 +423,11 @@ export function ServicesPorts({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <Globe className="w-5 h-5 text-voxel-green shrink-0" />
-              <h2 className="text-lg font-extrabold text-ink">Manual LAN Monitors</h2>
+              <h2 className="text-lg font-extrabold text-ink">{t("services.manualMonitors")}</h2>
             </div>
             <VoxelButton size="sm" variant="secondary" onClick={onOpenAddMonitor}>
               <Plus className="w-3.5 h-3.5" />
-              New
+              {t("services.new")}
             </VoxelButton>
           </div>
 
@@ -424,10 +461,14 @@ export function ServicesPorts({
                       </div>
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-metric text-ink-secondary mt-0.5">
                         <span>
-                          Latency: {mon.last_latency_ms !== null ? `${mon.last_latency_ms}ms` : "n/a"}
+                          {t("services.latency")}:{" "}
+                          {mon.last_latency_ms !== null ? `${mon.last_latency_ms}ms` : "n/a"}
                         </span>
-                        <span>&middot; Every {mon.interval_sec}s</span>
-                        <span>&middot; Checked {formatJakartaTime(mon.last_checked_at)}</span>
+                        <span>&middot; {t("services.everySec", { sec: mon.interval_sec })}</span>
+                        <span>
+                          &middot; {t("services.checked")}{" "}
+                          {formatJakartaTime(mon.last_checked_at, t("common.never"))}
+                        </span>
                       </div>
                     </div>
 
@@ -440,7 +481,7 @@ export function ServicesPorts({
                           onChange={() => void handleToggleMonitor(mon)}
                           className="accent-voxel-green"
                         />
-                        {mon.enabled ? "On" : "Off"}
+                        {mon.enabled ? t("common.on") : t("common.off")}
                       </label>
                       <VoxelButton
                         size="sm"
@@ -449,13 +490,13 @@ export function ServicesPorts({
                         onClick={() => void handleProbeMonitor(mon.id)}
                       >
                         <Activity className="w-3.5 h-3.5" />
-                        Probe
+                        {t("services.probe")}
                       </VoxelButton>
                       <VoxelButton
                         size="sm"
                         variant="secondary"
                         onClick={() => onEditMonitor(mon)}
-                        title="Edit monitor"
+                        title={t("common.edit")}
                         aria-label={`Edit monitor ${mon.name}`}
                       >
                         <Edit3 className="w-3.5 h-3.5" />
@@ -477,9 +518,9 @@ export function ServicesPorts({
           ) : (
             <EmptyState
               icon={Globe}
-              title="No LAN monitors configured"
-              description={`Track any HTTP endpoint or TCP port across ${accessHost} with automatic downtime notifications.`}
-              actionLabel="Add LAN Monitor"
+              title={t("services.noMonitorsTitle")}
+              description={t("services.noMonitorsDesc", { host: hostLanIp })}
+              actionLabel={t("overview.addLanMonitor")}
               onAction={onOpenAddMonitor}
             />
           )}
@@ -490,19 +531,21 @@ export function ServicesPorts({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <Network className="w-5 h-5 text-cube-blue shrink-0" />
-              <h2 className="text-lg font-extrabold text-ink">Auto Port Map</h2>
+              <h2 className="text-lg font-extrabold text-ink">{t("services.autoPortMap")}</h2>
             </div>
             <VoxelBadge tone="blue" mono>
-              {portMap?.total ?? 0} open
+              {t("services.openPorts", { count: portMap?.total ?? 0 })}
             </VoxelBadge>
           </div>
 
           {portMap && portMap.ports.length > 0 ? (
             <div className="max-h-[460px] overflow-y-auto border border-border-voxel rounded-control divide-y divide-border-voxel">
               {portMap.ports.map((entry) => {
-                const entryHref = entry.url
+                const lanHref = entry.url
                   ? resolvePortUrl(entry.port, effectiveLanIp, entry.url)
                   : null;
+                const hasCustomDomain = Boolean(entry.custom_url);
+                const primaryHref = entry.custom_url || lanHref;
                 return (
                   <div
                     key={`${entry.port}-${entry.protocol}`}
@@ -510,9 +553,21 @@ export function ServicesPorts({
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-metric font-bold text-sm text-ink">
-                          :{entry.port}
-                        </span>
+                        {hasCustomDomain && lanHref ? (
+                          <a
+                            href={lanHref}
+                            target="_blank"
+                            rel="noreferrer"
+                            title={t("services.lanPortLink", { url: lanHref })}
+                            className="font-metric font-bold text-sm text-cube-blue hover:underline"
+                          >
+                            :{entry.port}
+                          </a>
+                        ) : (
+                          <span className="font-metric font-bold text-sm text-ink">
+                            :{entry.port}
+                          </span>
+                        )}
                         <VoxelBadge tone={entry.source === "docker" ? "blue" : "neutral"} mono>
                           {entry.source}
                         </VoxelBadge>
@@ -523,16 +578,27 @@ export function ServicesPorts({
                       <div className="text-xs text-ink-secondary truncate mt-0.5">
                         {entry.service_name}
                       </div>
+                      {entry.custom_url && (
+                        <div className="text-[11px] font-metric font-semibold text-voxel-green-deep truncate mt-0.5">
+                          {formatUrlLabel(entry.custom_url)}
+                        </div>
+                      )}
                     </div>
-                    {entryHref && (
+                    {primaryHref && (
                       <a
-                        href={entryHref}
+                        href={primaryHref}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-badge bg-cube-blue-tint text-[#255FC4] border border-[#BFD6FB] font-metric text-[11px] font-semibold shrink-0 hover:brightness-95"
+                        title={primaryHref}
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-badge border font-metric text-[11px] font-semibold shrink-0 hover:brightness-95 ${
+                          hasCustomDomain
+                            ? "bg-voxel-green-tint text-voxel-green-deep border-[#B8E8CB]"
+                            : "bg-cube-blue-tint text-[#255FC4] border-[#BFD6FB]"
+                        }`}
                       >
-                        Open
-                        <ExternalLink className="w-3 h-3" />
+                        {hasCustomDomain && <Globe className="w-3 h-3 shrink-0" />}
+                        {t("common.open")}
+                        <ExternalLink className="w-3 h-3 shrink-0" />
                       </a>
                     )}
                   </div>
@@ -542,8 +608,8 @@ export function ServicesPorts({
           ) : (
             <EmptyState
               icon={Network}
-              title="No listening ports detected"
-              description="Exposed Docker ports and active host sockets appear here sorted ascending."
+              title={t("services.noPortsTitle")}
+              description={t("services.noPortsDesc")}
             />
           )}
         </VoxelCard>

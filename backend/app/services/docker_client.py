@@ -7,20 +7,102 @@ import queue
 import re
 import threading
 from collections.abc import AsyncGenerator
+from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlparse
 
 import docker
 from docker.errors import APIError, DockerException, NotFound
 
 from app.config import get_settings
+from app.models.tables import ServiceConfig
 from app.services.host_metrics import resolve_effective_lan_ip
 
 SENSITIVE_ENV_KEYWORDS = ("KEY", "SECRET", "TOKEN", "PASS", "PWD", "CREDENTIAL")
+NON_HTTP_PSEUDO_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:(?!\d+(?:/|$))")
+DOCKER_TS_PREFIX = re.compile(
+    r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\s*(.*)$"
+)
 ERROR_LOG_PATTERN = re.compile(
     r"\b(error|err|fatal|critical|crit|exception|traceback|panic|failed|fail)\b",
     re.IGNORECASE,
 )
 WARN_LOG_PATTERN = re.compile(r"\b(warn|warning|deprecated)\b", re.IGNORECASE)
+
+
+def normalize_service_url(raw: str | None, *, strict: bool = False) -> str | None:
+    """Normalize a custom service domain/URL, auto-prepending https:// and blocking unsafe schemes."""
+    if raw is None:
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if any(ch.isspace() for ch in cleaned):
+        if strict:
+            raise ValueError("Custom URL must not contain spaces")
+        return None
+
+    if "://" in cleaned:
+        candidate = cleaned
+    else:
+        if NON_HTTP_PSEUDO_SCHEME.match(cleaned):
+            if strict:
+                raise ValueError("Custom URL must use http:// or https://")
+            return None
+        candidate = f"https://{cleaned}"
+
+    parsed = urlparse(candidate)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.hostname:
+        if strict:
+            raise ValueError("Custom URL must be a valid http:// or https:// URL or domain")
+        return None
+
+    if parsed.path == "/" and not parsed.params and not parsed.query and not parsed.fragment:
+        return f"{parsed.scheme}://{parsed.netloc}"
+    return candidate
+
+
+def apply_service_override_to_container(
+    container: dict[str, Any],
+    cfg: ServiceConfig | None,
+) -> dict[str, Any]:
+    """Merge a SQLite ServiceConfig override onto a serialized container dictionary."""
+    if cfg is None:
+        return container
+
+    override_url = normalize_service_url(cfg.custom_url, strict=False)
+    override_name = (cfg.display_name or "").strip() or None
+    override_group = (cfg.group_name or "").strip() or None
+    has_override = bool(override_url or override_name or override_group)
+
+    container["has_override"] = has_override
+    container["override_custom_url"] = override_url
+    container["override_display_name"] = override_name
+    container["override_group_name"] = override_group
+
+    if override_url:
+        container["custom_url"] = override_url
+    if override_name:
+        container["display_name"] = override_name
+    if override_group:
+        container["group"] = override_group
+    return container
+
+
+def apply_service_overrides(
+    containers: list[dict[str, Any]],
+    configs: list[ServiceConfig],
+) -> list[dict[str, Any]]:
+    """Apply all ServiceConfig overrides to a container list and preserve deterministic sorting."""
+    if not configs:
+        return containers
+    by_name = {cfg.container_name: cfg for cfg in configs}
+    for container in containers:
+        cfg = by_name.get(str(container.get("name") or ""))
+        if cfg is not None:
+            apply_service_override_to_container(container, cfg)
+    containers.sort(key=lambda c: (c["status"] != "running", c["group"].lower(), c["name"]))
+    return containers
 
 
 def mask_env_list(env_entries: list[str]) -> list[dict[str, Any]]:
@@ -113,6 +195,7 @@ def _serialize_container(container: Any, lan_ip: str) -> dict[str, Any]:
     group_name = labels.get("panel.group") or labels.get("com.docker.compose.project") or "General"
     health_url = labels.get("panel.health_url")
     github_repo = labels.get("panel.github_repo")
+    label_custom_url = normalize_service_url(labels.get("panel.url"), strict=False)
 
     health_info = state.get("Health") or {}
     health_status = health_info.get("Status")
@@ -136,6 +219,14 @@ def _serialize_container(container: Any, lan_ip: str) -> dict[str, Any]:
         "created_at": attrs.get("Created"),
         "health_url": health_url,
         "github_repo": github_repo,
+        "custom_url": label_custom_url,
+        "label_custom_url": label_custom_url,
+        "label_display_name": display_name,
+        "label_group": group_name,
+        "has_override": False,
+        "override_custom_url": None,
+        "override_display_name": None,
+        "override_group_name": None,
         "ports": _extract_ports(attrs, lan_ip),
         "labels": labels,
     }
@@ -323,13 +414,23 @@ class DockerProxyService:
                     for subline in decoded.splitlines():
                         if stop_event.is_set():
                             break
-                        lvl = classify_log_level(subline)
+                        ts_match = DOCKER_TS_PREFIX.match(subline)
+                        if ts_match:
+                            raw_ts = ts_match.group(1)
+                            clean_line = ts_match.group(2)
+                        else:
+                            raw_ts = datetime.now(timezone.utc).isoformat()
+                            clean_line = subline
+                        lvl = classify_log_level(clean_line)
                         if level_filter == "error" and lvl != "error":
                             continue
                         if level_filter == "warn" and lvl not in ("warn", "error"):
                             continue
                         try:
-                            line_queue.put({"line": subline, "level": lvl}, timeout=1.0)
+                            line_queue.put(
+                                {"line": clean_line, "level": lvl, "ts": raw_ts},
+                                timeout=1.0,
+                            )
                         except queue.Full:
                             pass
             except NotFound:

@@ -10,6 +10,7 @@ export interface HealthResponse {
   service: string;
   boot_id?: string;
   build_id?: string;
+  entry_script?: string | null;
 }
 
 export interface HostMetrics {
@@ -73,9 +74,26 @@ export interface ContainerItem {
   created_at: string | null;
   health_url: string | null;
   github_repo: string | null;
+  custom_url?: string | null;
+  label_custom_url?: string | null;
+  label_display_name?: string;
+  label_group?: string;
+  has_override?: boolean;
+  override_custom_url?: string | null;
+  override_display_name?: string | null;
+  override_group_name?: string | null;
   ports: ContainerPort[];
   labels: Record<string, string>;
   github_sync?: ContainerGitHubSync | null;
+}
+
+export interface ServiceConfigResponse {
+  container_name: string;
+  custom_url: string | null;
+  display_name: string | null;
+  group_name: string | null;
+  has_override: boolean;
+  updated_at: string | null;
 }
 
 export interface ContainerInspect extends ContainerItem {
@@ -104,6 +122,7 @@ export interface PortMapEntry {
   group: string;
   pid: number | null;
   url: string | null;
+  custom_url?: string | null;
 }
 
 export interface PortMapResponse {

@@ -24,9 +24,10 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { useI18n } from "../lib/i18n";
 import { getRouteQueryParam, setRouteQueryParam } from "../lib/router";
 import { useSSE } from "../lib/sse";
-import { formatJakartaTime } from "../lib/time";
+import { formatCompactTime, formatJakartaTime } from "../lib/time";
 import type {
   GitHubIssueItem,
   GitHubRepoActivityResponse,
@@ -42,12 +43,23 @@ import { VoxelBadge } from "../components/VoxelBadge";
 import { VoxelButton } from "../components/VoxelButton";
 import { VoxelCard } from "../components/VoxelCard";
 
+export interface ExternalLiveRun {
+  id: number;
+  label: string;
+  fromDraft?: boolean;
+}
+
 interface AutomationsProps {
   onOpenNewTask: () => void;
   onEditTask: (task: TaskItem) => void;
   onOpenAddRepo: () => void;
   onEditRepo: (repo: GitHubRepoItem) => void;
   onDataChanged?: () => void;
+  externalLiveRun?: ExternalLiveRun | null;
+  onClearExternalLiveRun?: () => void;
+  hasTaskDraft?: boolean;
+  onResumeTaskDraft?: () => void;
+  lastEventAt?: string | null;
   refreshSignal: number;
 }
 
@@ -55,9 +67,18 @@ interface LiveStreamFrame {
   line?: string;
   status?: string;
   exit_code?: number | null;
+  ts?: string;
+}
+
+interface LiveConsoleLine {
+  ts: string;
+  line: string;
 }
 
 type RepoActivityTab = "deploys" | "ci";
+type AuditLimitOption = "20" | "50" | "100" | "all";
+
+const VALID_AUDIT_LIMITS = new Set<AuditLimitOption>(["20", "50", "100", "all"]);
 
 export function Automations({
   onOpenNewTask,
@@ -65,20 +86,35 @@ export function Automations({
   onOpenAddRepo,
   onEditRepo,
   onDataChanged,
+  externalLiveRun = null,
+  onClearExternalLiveRun,
+  hasTaskDraft = false,
+  onResumeTaskDraft,
+  lastEventAt = null,
   refreshSignal,
 }: AutomationsProps) {
   const { pushToast } = useToast();
+  const { t } = useI18n();
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [repos, setRepos] = useState<GitHubRepoItem[]>([]);
   const [runs, setRuns] = useState<TaskRunItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [runFilter, setRunFilter] = useState<string>(() => getRouteQueryParam("runFilter") ?? "all");
+  const [runLimit, setRunLimit] = useState<AuditLimitOption>(() => {
+    const raw = getRouteQueryParam("runLimit") as AuditLimitOption | null;
+    return raw && VALID_AUDIT_LIMITS.has(raw) ? raw : "50";
+  });
   const [expandedRunId, setExpandedRunId] = useState<number | null>(null);
 
   // Live SSE Run Viewer
-  const [liveRun, setLiveRun] = useState<{ id: number; label: string } | null>(null);
-  const [liveLines, setLiveLines] = useState<string[]>([]);
+  const [liveRun, setLiveRun] = useState<{ id: number; label: string; fromDraft?: boolean } | null>(
+    null,
+  );
+  const [liveLines, setLiveLines] = useState<LiveConsoleLine[]>([]);
   const [liveStatus, setLiveStatus] = useState<string>("running");
+  const [liveStreamActive, setLiveStreamActive] = useState<boolean>(false);
+  const [liveLastTs, setLiveLastTs] = useState<string>(() => formatCompactTime());
+  const liveBannerRef = useRef<HTMLDivElement | null>(null);
   const liveConsoleEndRef = useRef<HTMLDivElement | null>(null);
 
   // GitHub selected repo for Deploys/Webhooks, Actions CI & Quick Issues
@@ -97,12 +133,14 @@ export function Automations({
   const [creatingIssue, setCreatingIssue] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
+  const numericLimit = runLimit === "all" ? 0 : Number(runLimit);
+
   const loadAll = useCallback(async () => {
     try {
       const [tRes, rRes, runRes] = await Promise.all([
         api.getTasks(),
         api.getGitHubRepos(),
-        api.getTaskRuns(60),
+        api.getTaskRuns(numericLimit),
       ]);
       setTasks(tRes);
       setRepos(rRes);
@@ -116,11 +154,25 @@ export function Automations({
     } finally {
       setLoading(false);
     }
-  }, [pushToast]);
+  }, [numericLimit, pushToast]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll, refreshSignal]);
+
+  // Attach Live Output banner when a Test Run (or Palette Run) starts externally
+  useEffect(() => {
+    if (!externalLiveRun) return;
+    setLiveLines([]);
+    setLiveStatus("running");
+    setLiveStreamActive(true);
+    setLiveLastTs(formatCompactTime());
+    setLiveRun({
+      id: externalLiveRun.id,
+      label: externalLiveRun.label,
+      fromDraft: externalLiveRun.fromDraft,
+    });
+  }, [externalLiveRun]);
 
   const loadGitHubDetails = useCallback(
     async (repoId: number, silent = false) => {
@@ -158,7 +210,7 @@ export function Automations({
     }
   }, [selectedRepoId, loadGitHubDetails, refreshSignal]);
 
-  // Auto-poll every 3s ONLY while at least one run is actively running (handles post-restart reconciliation)
+  // Auto-poll every 3s ONLY while at least one run is actively running
   const hasRunningRuns = useMemo(() => runs.some((r) => r.status === "running"), [runs]);
 
   useEffect(() => {
@@ -177,21 +229,41 @@ export function Automations({
     setRouteQueryParam("runFilter", src === "all" ? null : src);
   };
 
-  const openLiveViewerForRun = useCallback((run: { id: number; label: string; status: string }) => {
-    setLiveLines([]);
-    setLiveStatus(run.status === "running" ? "running" : run.status);
-    setLiveRun({ id: run.id, label: run.label });
-  }, []);
+  const handleRunLimitChange = (next: AuditLimitOption) => {
+    setRunLimit(next);
+    setRouteQueryParam("runLimit", next === "50" ? null : next);
+  };
+
+  const openLiveViewerForRun = useCallback(
+    (run: { id: number; label: string; status: string; fromDraft?: boolean }) => {
+      setLiveLines([]);
+      setLiveStatus(run.status === "running" ? "running" : run.status);
+      setLiveStreamActive(true);
+      setLiveLastTs(formatCompactTime());
+      setLiveRun({ id: run.id, label: run.label, fromDraft: run.fromDraft });
+    },
+    [],
+  );
+
+  const handleCloseLiveViewer = useCallback(() => {
+    setLiveRun(null);
+    setLiveStreamActive(false);
+    onClearExternalLiveRun?.();
+  }, [onClearExternalLiveRun]);
 
   const handleLiveOutput = useCallback((frame: LiveStreamFrame) => {
+    const ts = formatCompactTime(frame.ts);
+    setLiveLastTs(ts);
     if (frame.line !== undefined) {
-      setLiveLines((prev) => [...prev, frame.line!]);
+      setLiveLines((prev) => [...prev, { ts, line: frame.line! }]);
     }
   }, []);
 
   const handleLiveDone = useCallback(
     (frame: LiveStreamFrame) => {
+      setLiveLastTs(formatCompactTime(frame.ts));
       setLiveStatus(frame.status ?? "finished");
+      setLiveStreamActive(false);
       void loadAll();
       if (selectedRepoId) {
         void loadGitHubDetails(selectedRepoId, true);
@@ -200,19 +272,40 @@ export function Automations({
     [loadAll, loadGitHubDetails, selectedRepoId],
   );
 
-  // Single EventSource connection subscribing to both output & done frames
+  // Single EventSource connection subscribing to both output & done frames (also replays finished logs)
   useSSE<LiveStreamFrame>({
     url: liveRun ? `/api/task-runs/${liveRun.id}/stream` : null,
-    enabled: Boolean(liveRun) && liveStatus === "running",
+    enabled: Boolean(liveRun) && liveStreamActive,
     events: {
       output: handleLiveOutput,
       done: handleLiveDone,
     },
   });
 
+  // Fallback sync from Audit Log data in case a fast task completes or a proxy interrupts SSE
+  useEffect(() => {
+    if (!liveRun) return;
+    const matched = runs.find((r) => r.id === liveRun.id);
+    if (!matched || matched.status === "running") return;
+    setLiveStatus(matched.status);
+    setLiveStreamActive(false);
+    setLiveLines((prev) => {
+      if (prev.length > 0 || !matched.output_tail) return prev;
+      const fallbackTs = formatCompactTime(matched.finished_at ?? matched.started_at);
+      return matched.output_tail.split("\n").map((line) => ({ ts: fallbackTs, line }));
+    });
+  }, [liveRun, runs]);
+
+  // Bring Live Output banner smoothly into view whenever a new run is opened
+  useEffect(() => {
+    if (!loading && liveRun) {
+      liveBannerRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [loading, liveRun?.id]);
+
   useEffect(() => {
     if (liveRun && liveLines.length > 0) {
-      liveConsoleEndRef.current?.scrollIntoView({ behavior: "smooth" });
+      liveConsoleEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   }, [liveRun, liveLines.length]);
 
@@ -357,7 +450,7 @@ export function Automations({
 
   const taskById = useMemo(() => {
     const map = new Map<number, TaskItem>();
-    for (const t of tasks) map.set(t.id, t);
+    for (const item of tasks) map.set(item.id, item);
     return map;
   }, [tasks]);
 
@@ -386,68 +479,78 @@ export function Automations({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-2xl font-extrabold text-ink">Automations</h1>
-          <p className="text-sm text-ink-secondary">
-            Zero-hardcode dynamic tasks, GitHub auto-deploy &amp; Quick Issues, and live execution
-            audit history.
-          </p>
+          <h1 className="text-2xl font-extrabold text-ink">{t("auto.title")}</h1>
+          <p className="text-sm text-ink-secondary">{t("auto.subtitle")}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <VoxelButton size="sm" variant="secondary" onClick={onOpenAddRepo}>
             <GitBranch className="w-3.5 h-3.5" />
-            Add Repo
+            {t("auto.addRepo")}
           </VoxelButton>
           <VoxelButton size="sm" variant="primary" onClick={onOpenNewTask}>
             <Plus className="w-3.5 h-3.5" />
-            New Task
+            {t("auto.newTask")}
           </VoxelButton>
         </div>
       </div>
 
-      {/* Live SSE Task Execution Console Banner */}
+      {/* Live SSE Task Execution Console Banner (also hosts Test Runs) */}
       {liveRun && (
-        <VoxelCard className="voxel-enter space-y-2.5 border-cube-blue">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 flex-wrap min-w-0">
-              <Terminal className="w-4 h-4 text-cube-blue shrink-0" />
-              <span className="text-sm font-extrabold text-ink break-words">
-                Live Output: {liveRun.label} (#{liveRun.id})
-              </span>
-              <VoxelBadge
-                tone={
-                  liveStatus === "success"
-                    ? "green"
-                    : liveStatus === "running"
-                      ? "blue"
-                      : "coral"
-                }
-                mono
-              >
-                {liveStatus}
-              </VoxelBadge>
+        <div ref={liveBannerRef} className="scroll-mt-24">
+          <VoxelCard className="voxel-enter space-y-2.5 border-cube-blue">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 flex-wrap min-w-0">
+                <Terminal className="w-4 h-4 text-cube-blue shrink-0" />
+                <span className="text-sm font-extrabold text-ink break-words">
+                  {t("auto.liveOutput")}: {liveRun.label} (#{liveRun.id})
+                </span>
+                <VoxelBadge
+                  tone={
+                    liveStatus === "success"
+                      ? "green"
+                      : liveStatus === "running"
+                        ? "blue"
+                        : "coral"
+                  }
+                  mono
+                >
+                  {liveStatus} &middot; {liveLastTs}
+                </VoxelBadge>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {hasTaskDraft && onResumeTaskDraft && (
+                  <VoxelButton size="sm" variant="secondary" onClick={onResumeTaskDraft}>
+                    <Edit3 className="w-3.5 h-3.5" />
+                    {t("auto.backToDraft")}
+                  </VoxelButton>
+                )}
+                <button
+                  type="button"
+                  onClick={handleCloseLiveViewer}
+                  className="p-1 rounded hover:bg-surface-muted text-ink-secondary shrink-0"
+                  aria-label={t("common.close")}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setLiveRun(null)}
-              className="p-1 rounded hover:bg-surface-muted text-ink-secondary shrink-0"
-              aria-label="Close live output"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <div className="voxel-console max-h-60 overflow-auto p-3 text-xs space-y-0.5">
-            {liveLines.length === 0 ? (
-              <div className="text-[#C9BDAA]">Streaming output...</div>
-            ) : (
-              liveLines.map((l, idx) => (
-                <div key={idx} className="whitespace-pre-wrap break-all">
-                  {l}
+            <div className="voxel-console max-h-64 overflow-auto p-3 text-xs space-y-0.5">
+              {liveLines.length === 0 ? (
+                <div className="text-[#C9BDAA]">
+                  [{liveLastTs}] {t("auto.streamingOutput")}
                 </div>
-              ))
-            )}
-            <div ref={liveConsoleEndRef} />
-          </div>
-        </VoxelCard>
+              ) : (
+                liveLines.map((entry, idx) => (
+                  <div key={idx} className="flex items-start gap-2.5">
+                    <span className="text-[#A89A87] shrink-0 select-none">{entry.ts}</span>
+                    <span className="whitespace-pre-wrap break-all flex-1">{entry.line}</span>
+                  </div>
+                ))
+              )}
+              <div ref={liveConsoleEndRef} />
+            </div>
+          </VoxelCard>
+        </div>
       )}
 
       {/* SECTION 1: Dynamic Tasks */}
@@ -455,14 +558,14 @@ export function Automations({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 flex-wrap min-w-0">
             <Workflow className="w-5 h-5 text-voxel-green shrink-0" />
-            <h2 className="text-lg font-extrabold text-ink">Dynamic Task Engine</h2>
+            <h2 className="text-lg font-extrabold text-ink">{t("auto.taskEngine")}</h2>
             <VoxelBadge tone="green" mono>
               {tasks.length}
             </VoxelBadge>
           </div>
           <VoxelButton size="sm" variant="secondary" onClick={() => void loadAll()}>
             <RefreshCw className="w-3.5 h-3.5" />
-            Refresh
+            {t("common.refresh")}
           </VoxelButton>
         </div>
 
@@ -507,13 +610,13 @@ export function Automations({
                     {task.allow_agent && (
                       <VoxelBadge tone="green">
                         <Bot className="w-3 h-3" />
-                        Hermes Allowed
+                        {t("auto.hermesAllowed")}
                       </VoxelBadge>
                     )}
                     {task.requires_approval && (
                       <VoxelBadge tone="amber">
                         <ShieldAlert className="w-3 h-3" />
-                        Tier 3 Approval
+                        {t("auto.tier3Approval")}
                       </VoxelBadge>
                     )}
                   </div>
@@ -533,7 +636,7 @@ export function Automations({
                         onChange={() => void handleToggleTask(task)}
                         className="accent-voxel-green"
                       />
-                      {task.enabled ? "Enabled" : "Paused"}
+                      {task.enabled ? t("common.enabled") : t("common.paused")}
                     </label>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <VoxelButton
@@ -543,13 +646,13 @@ export function Automations({
                         onClick={() => void handleRunTask(task)}
                       >
                         <Play className="w-3 h-3" />
-                        Run Now
+                        {t("auto.runNow")}
                       </VoxelButton>
                       <VoxelButton
                         size="sm"
                         variant="secondary"
                         onClick={() => onEditTask(task)}
-                        title="Edit task"
+                        title={t("common.edit")}
                         aria-label={`Edit task ${task.name}`}
                       >
                         <Edit3 className="w-3 h-3" />
@@ -572,9 +675,9 @@ export function Automations({
         ) : (
           <EmptyState
             icon={Workflow}
-            title="No dynamic tasks defined"
-            description="Create shell scripts with mandatory timeouts, cron schedules, HTTP triggers, or Docker operations directly from the UI."
-            actionLabel="Create First Task"
+            title={t("auto.noTasksTitle")}
+            description={t("auto.noTasksDesc")}
+            actionLabel={t("auto.createFirstTask")}
             onAction={onOpenNewTask}
           />
         )}
@@ -586,11 +689,11 @@ export function Automations({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <GitBranch className="w-5 h-5 text-cube-blue shrink-0" />
-              <h2 className="text-lg font-extrabold text-ink">GitHub Repos &amp; Actions</h2>
+              <h2 className="text-lg font-extrabold text-ink">{t("auto.githubReposActions")}</h2>
             </div>
             <VoxelButton size="sm" variant="secondary" onClick={onOpenAddRepo}>
               <Plus className="w-3.5 h-3.5" />
-              Link Repo
+              {t("auto.linkRepo")}
             </VoxelButton>
           </div>
 
@@ -629,11 +732,11 @@ export function Automations({
                       <div className="flex items-center gap-1.5 flex-wrap">
                         {repo.behind_count > 0 ? (
                           <VoxelBadge tone="amber" mono>
-                            Behind {repo.behind_count} commits
+                            {t("services.behindCommits", { count: repo.behind_count })}
                           </VoxelBadge>
                         ) : (
                           <VoxelBadge tone="green" mono>
-                            Synced
+                            {t("auto.synced")}
                           </VoxelBadge>
                         )}
                         {linkedTask && (
@@ -662,9 +765,9 @@ export function Automations({
                       <div className="flex items-start gap-2 p-2.5 rounded-control bg-sunny-amber-tint border border-[#F5D49B] text-[11px] font-semibold text-[#8A5605]">
                         <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                         <span>
-                          No Deploy Task linked — webhooks will only restart{" "}
-                          <code className="font-metric">{repo.linked_container}</code> without
-                          rebuilding. Click Edit to attach a Deploy Task.
+                          {t("auto.restartFallbackWarn", {
+                            container: repo.linked_container ?? "",
+                          })}
                         </span>
                       </div>
                     )}
@@ -684,7 +787,7 @@ export function Automations({
                         className="inline-flex items-center gap-1 text-cube-blue hover:underline"
                       >
                         <Copy className="w-3 h-3" />
-                        Copy Webhook URL
+                        {t("auto.copyWebhookUrl")}
                       </button>
                     </div>
 
@@ -699,7 +802,7 @@ export function Automations({
                         onClick={() => void handleSyncRepo(repo)}
                       >
                         <RefreshCw className="w-3 h-3" />
-                        Sync Status
+                        {t("auto.syncStatus")}
                       </VoxelButton>
                       <VoxelButton
                         size="sm"
@@ -708,17 +811,17 @@ export function Automations({
                         onClick={() => void handlePullRebuild(repo)}
                       >
                         <RotateCw className="w-3 h-3" />
-                        Pull &amp; Rebuild
+                        {t("overview.pullRebuild")}
                       </VoxelButton>
                       <VoxelButton
                         size="sm"
                         variant="secondary"
                         onClick={() => onEditRepo(repo)}
-                        title="Edit repository mapping"
+                        title={t("common.edit")}
                         aria-label={`Edit repo ${repo.full_name}`}
                       >
                         <Edit3 className="w-3 h-3" />
-                        Edit
+                        {t("common.edit")}
                       </VoxelButton>
                       <VoxelButton
                         size="sm"
@@ -734,7 +837,7 @@ export function Automations({
                 );
               })}
 
-              {/* Combined Recent Deploys & Webhooks + GitHub Actions CI for Selected Repo */}
+              {/* Combined Recent Deploys & Webhooks + GitHub Actions CI */}
               {selectedRepo && (
                 <div className="pt-3 border-t border-border-voxel space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -749,7 +852,7 @@ export function Automations({
                         }`}
                       >
                         <Webhook className="w-3 h-3" />
-                        Deploys &amp; Webhooks
+                        {t("auto.deploysWebhooks")}
                         <span className="font-metric text-[10px] opacity-90">
                           ({recentDeploys.length})
                         </span>
@@ -764,7 +867,7 @@ export function Automations({
                         }`}
                       >
                         <Workflow className="w-3 h-3" />
-                        GitHub Actions CI
+                        {t("auto.githubActionsCi")}
                         <span className="font-metric text-[10px] opacity-90">
                           ({actions.length})
                         </span>
@@ -778,7 +881,7 @@ export function Automations({
                         onClick={() => void handleRerunAction(selectedRepo.id)}
                       >
                         <RotateCw className="w-3 h-3" />
-                        Re-run Latest
+                        {t("auto.rerunLatest")}
                       </VoxelButton>
                     )}
                   </div>
@@ -792,7 +895,7 @@ export function Automations({
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="font-extrabold text-ink inline-flex items-center gap-1.5">
                               <GitCommitHorizontal className="w-3.5 h-3.5 text-cube-blue" />
-                              Last Webhook ({lastWebhook.event})
+                              {t("auto.lastWebhook")} ({lastWebhook.event})
                             </span>
                             <div className="flex items-center gap-1.5">
                               <VoxelBadge
@@ -838,9 +941,11 @@ export function Automations({
                             {lastWebhook.commit_sha && (
                               <span>&middot; {lastWebhook.commit_sha.slice(0, 7)}</span>
                             )}
-                            {lastWebhook.pusher && <span>&middot; by {lastWebhook.pusher}</span>}
+                            {lastWebhook.pusher && <span>&middot; {lastWebhook.pusher}</span>}
                             {lastWebhook.received_at && (
-                              <span>&middot; {formatJakartaTime(lastWebhook.received_at)}</span>
+                              <span>
+                                &middot; {formatJakartaTime(lastWebhook.received_at, t("common.never"))}
+                              </span>
                             )}
                           </div>
                           {lastWebhook.reason && (
@@ -868,7 +973,8 @@ export function Automations({
                                     #{dep.id} &middot; {dep.action_label}
                                   </div>
                                   <div className="font-metric text-[11px] text-ink-secondary truncate">
-                                    {dep.triggered_by} &middot; {formatJakartaTime(dep.started_at)}
+                                    {dep.triggered_by} &middot;{" "}
+                                    {formatJakartaTime(dep.started_at, t("common.never"))}
                                     {dep.duration_ms !== null
                                       ? ` · ${(dep.duration_ms / 1000).toFixed(1)}s`
                                       : ""}
@@ -894,7 +1000,7 @@ export function Automations({
                                     }}
                                   >
                                     <Terminal className="w-3 h-3" />
-                                    {dep.status === "running" ? "Live" : "Log"}
+                                    {dep.status === "running" ? t("auto.live") : t("auto.log")}
                                   </VoxelButton>
                                 </div>
                               </div>
@@ -903,9 +1009,10 @@ export function Automations({
                         </div>
                       ) : (
                         <p className="text-xs text-ink-secondary">
-                          No webhook or deploy runs recorded for {selectedRepo.full_name} yet. Push
-                          to <code className="font-metric">{selectedRepo.branch}</code> or click{" "}
-                          <strong>Pull &amp; Rebuild</strong>.
+                          {t("auto.noDeploysYet", {
+                            repo: selectedRepo.full_name,
+                            branch: selectedRepo.branch,
+                          })}
                         </p>
                       )}
                     </div>
@@ -947,7 +1054,7 @@ export function Automations({
                               type="button"
                               onClick={() => void handleRerunAction(selectedRepo.id, wf.id)}
                               className="p-1 rounded hover:bg-surface-muted text-ink-secondary hover:text-ink"
-                              title="Re-run workflow"
+                              title={t("auto.rerunLatest")}
                             >
                               <RotateCw className="w-3.5 h-3.5" />
                             </button>
@@ -958,8 +1065,8 @@ export function Automations({
                   ) : (
                     <p className="text-xs text-ink-secondary">
                       {repoActivity?.actions_error
-                        ? `GitHub Actions API unavailable: ${repoActivity.actions_error}`
-                        : "No GitHub Actions workflows found (.github/workflows). Local webhook deploys appear under the Deploys & Webhooks tab."}
+                        ? `GitHub Actions API: ${repoActivity.actions_error}`
+                        : t("auto.noActionsFound")}
                     </p>
                   )}
                 </div>
@@ -968,9 +1075,9 @@ export function Automations({
           ) : (
             <EmptyState
               icon={GitBranch}
-              title="No GitHub repositories linked"
-              description="Link a repository with a GitHub Vault connection to enable HMAC auto-deploy webhooks, behind-commit badges, and Quick Issues."
-              actionLabel="Link GitHub Repo"
+              title={t("auto.noReposTitle")}
+              description={t("auto.noReposDesc")}
+              actionLabel={t("auto.linkGithubRepo")}
               onAction={onOpenAddRepo}
             />
           )}
@@ -981,11 +1088,11 @@ export function Automations({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <CircleDot className="w-5 h-5 text-voxel-green shrink-0" />
-              <h2 className="text-lg font-extrabold text-ink">Quick GitHub Issues</h2>
+              <h2 className="text-lg font-extrabold text-ink">{t("auto.quickIssues")}</h2>
             </div>
             {selectedRepo && (
               <VoxelBadge tone="neutral" mono>
-                {issues.length} open
+                {t("auto.openCount", { count: issues.length })}
               </VoxelBadge>
             )}
           </div>
@@ -998,14 +1105,14 @@ export function Automations({
               >
                 <div className="space-y-1">
                   <label className="block text-xs font-bold text-ink">
-                    New Issue on {selectedRepo.full_name}
+                    {t("auto.newIssueOn", { repo: selectedRepo.full_name })}
                   </label>
                   <input
                     required
                     value={newIssueTitle}
                     onChange={(e) => setNewIssueTitle(e.target.value)}
                     className="voxel-input text-xs"
-                    placeholder="Issue title..."
+                    placeholder={t("auto.issueTitlePlaceholder")}
                   />
                 </div>
                 <textarea
@@ -1013,7 +1120,7 @@ export function Automations({
                   value={newIssueBody}
                   onChange={(e) => setNewIssueBody(e.target.value)}
                   className="voxel-input text-xs"
-                  placeholder="Optional details..."
+                  placeholder={t("auto.issueBodyPlaceholder")}
                 />
                 <VoxelButton
                   type="submit"
@@ -1023,7 +1130,7 @@ export function Automations({
                   className="w-full"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  {creatingIssue ? "Creating..." : "Create Issue"}
+                  {creatingIssue ? t("common.creating") : t("auto.createIssue")}
                 </VoxelButton>
               </form>
 
@@ -1053,7 +1160,7 @@ export function Automations({
                           <ExternalLink className="w-3 h-3 shrink-0" />
                         </a>
                         <div className="text-[11px] font-metric text-ink-secondary mt-0.5 break-words">
-                          by @{iss.user} &middot; {formatJakartaTime(iss.created_at)}
+                          @{iss.user} &middot; {formatJakartaTime(iss.created_at, t("common.never"))}
                         </div>
                       </div>
                       <VoxelButton
@@ -1061,26 +1168,26 @@ export function Automations({
                         variant="secondary"
                         disabled={busyKey === `close-issue:${iss.number}`}
                         onClick={() => void handleCloseIssue(iss.number)}
-                        title="Close issue"
+                        title={t("common.close")}
                         className="shrink-0"
                       >
                         <CheckCircle2 className="w-3 h-3" />
-                        Close
+                        {t("common.close")}
                       </VoxelButton>
                     </div>
                   ))}
                 </div>
               ) : (
                 <p className="text-xs text-ink-secondary text-center py-4">
-                  No open issues in {selectedRepo.full_name}.
+                  {t("auto.noOpenIssues", { repo: selectedRepo.full_name })}
                 </p>
               )}
             </div>
           ) : (
             <EmptyState
               icon={CircleDot}
-              title="Select a repository"
-              description="Link a GitHub repository to view, open, and close issues directly without leaving the dashboard."
+              title={t("auto.selectRepoTitle")}
+              description={t("auto.selectRepoDesc")}
             />
           )}
         </VoxelCard>
@@ -1091,28 +1198,55 @@ export function Automations({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 flex-wrap">
             <History className="w-5 h-5 text-ink-secondary" />
-            <h2 className="text-lg font-extrabold text-ink">Execution Audit Log</h2>
+            <h2 className="text-lg font-extrabold text-ink">{t("auto.auditLog")}</h2>
             <VoxelBadge tone={runningCount > 0 ? "blue" : "green"} mono>
               <Radio className="w-3 h-3" />
-              {runningCount > 0 ? `${runningCount} running · Live` : "Live Sync"}
+              {runningCount > 0
+                ? t("auto.runningLive", { count: runningCount })
+                : t("auto.liveSync")}
+              {lastEventAt ? ` · ${lastEventAt}` : ""}
             </VoxelBadge>
           </div>
 
-          <div className="flex flex-wrap gap-1.5">
-            {["all", "user", "cron", "webhook", "hermes_agent", "system_event"].map((src) => (
-              <button
-                key={src}
-                type="button"
-                onClick={() => handleRunFilterChange(src)}
-                className={`px-2.5 py-1 rounded-badge text-xs font-bold font-metric border ${
-                  runFilter === src
-                    ? "bg-voxel-green text-surface border-voxel-green-deep"
-                    : "bg-surface-muted/70 text-ink-secondary border-border-voxel hover:text-ink"
-                }`}
-              >
-                {src}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-3">
+            {/* Row Count Limit Filter: 20 / 50 / 100 / All */}
+            <div className="inline-flex items-center gap-1">
+              <span className="text-[11px] font-bold text-ink-secondary mr-0.5">
+                {t("auto.showRows")}:
+              </span>
+              {(["20", "50", "100", "all"] as const).map((lim) => (
+                <button
+                  key={lim}
+                  type="button"
+                  onClick={() => handleRunLimitChange(lim)}
+                  className={`px-2 py-1 rounded-badge text-[11px] font-bold font-metric border transition-colors ${
+                    runLimit === lim
+                      ? "bg-cube-blue text-surface border-[#316FD6]"
+                      : "bg-surface-muted/70 text-ink-secondary border-border-voxel hover:text-ink"
+                  }`}
+                >
+                  {lim === "all" ? t("common.all") : lim}
+                </button>
+              ))}
+            </div>
+
+            {/* Trigger Source Filter */}
+            <div className="flex flex-wrap gap-1.5">
+              {["all", "user", "cron", "webhook", "hermes_agent", "system_event"].map((src) => (
+                <button
+                  key={src}
+                  type="button"
+                  onClick={() => handleRunFilterChange(src)}
+                  className={`px-2.5 py-1 rounded-badge text-xs font-bold font-metric border ${
+                    runFilter === src
+                      ? "bg-voxel-green text-surface border-voxel-green-deep"
+                      : "bg-surface-muted/70 text-ink-secondary border-border-voxel hover:text-ink"
+                  }`}
+                >
+                  {src === "all" ? t("common.all") : src}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -1121,12 +1255,12 @@ export function Automations({
             <table className="w-full min-w-[660px] text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-surface-muted/80 text-ink-secondary font-bold border-b border-border-voxel">
-                  <th className="py-2.5 px-3">Run</th>
-                  <th className="py-2.5 px-3">Action</th>
-                  <th className="py-2.5 px-3">Triggered By</th>
-                  <th className="py-2.5 px-3">Status</th>
-                  <th className="py-2.5 px-3">Exit / Duration</th>
-                  <th className="py-2.5 px-3">Started (WIB)</th>
+                  <th className="py-2.5 px-3">{t("auto.colRun")}</th>
+                  <th className="py-2.5 px-3">{t("auto.colAction")}</th>
+                  <th className="py-2.5 px-3">{t("auto.colTrigger")}</th>
+                  <th className="py-2.5 px-3">{t("auto.colStatus")}</th>
+                  <th className="py-2.5 px-3">{t("auto.colExitDuration")}</th>
+                  <th className="py-2.5 px-3">{t("auto.colStarted")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border-voxel">
@@ -1173,17 +1307,19 @@ export function Automations({
                                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cube-blue-tint text-[#255FC4] border border-[#BFD6FB] font-metric text-[10px] font-bold hover:brightness-95"
                               >
                                 <Terminal className="w-2.5 h-2.5" />
-                                Watch
+                                {t("auto.watch")}
                               </button>
                             )}
                           </div>
                         </td>
                         <td className="py-2.5 px-3 font-metric text-ink-secondary">
                           code {run.exit_code ?? "-"} &middot;{" "}
-                          {run.duration_ms !== null ? `${run.duration_ms}ms` : "running..."}
+                          {run.duration_ms !== null
+                            ? `${run.duration_ms}ms`
+                            : `${t("common.running")}...`}
                         </td>
                         <td className="py-2.5 px-3 font-metric text-ink-secondary whitespace-nowrap">
-                          {formatJakartaTime(run.started_at)}
+                          {formatJakartaTime(run.started_at, t("common.never"))}
                         </td>
                       </tr>
                       {expanded && (
@@ -1191,9 +1327,7 @@ export function Automations({
                           <td colSpan={6} className="p-3 space-y-2">
                             {run.status === "running" && (
                               <div className="flex items-center justify-between gap-2 text-[11px] text-ink-secondary">
-                                <span>
-                                  Execution in progress — incremental output updates automatically.
-                                </span>
+                                <span>{t("auto.inProgressHint")}</span>
                                 <VoxelButton
                                   size="sm"
                                   variant="secondary"
@@ -1206,12 +1340,12 @@ export function Automations({
                                   }
                                 >
                                   <Terminal className="w-3 h-3" />
-                                  Open Live Stream
+                                  {t("auto.openLiveStream")}
                                 </VoxelButton>
                               </div>
                             )}
                             <pre className="voxel-console p-3 text-[11px] max-h-56 overflow-auto whitespace-pre-wrap break-all">
-                              {run.output_tail || "(No output captured yet)"}
+                              {run.output_tail || t("auto.noOutputYet")}
                             </pre>
                           </td>
                         </tr>
@@ -1225,8 +1359,8 @@ export function Automations({
         ) : (
           <EmptyState
             icon={History}
-            title="No audit runs recorded"
-            description="Every task run, webhook deploy, container control, and Hermes Agent invocation is logged here."
+            title={t("auto.noRunsTitle")}
+            description={t("auto.noRunsDesc")}
           />
         )}
       </VoxelCard>

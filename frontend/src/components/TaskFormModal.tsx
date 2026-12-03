@@ -1,42 +1,64 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Check, Copy, Play, Terminal, X } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { Check, Copy, Play, X } from "lucide-react";
 import { api } from "../lib/api";
-import { useSSE } from "../lib/sse";
+import { useI18n } from "../lib/i18n";
 import type { ConnectionItem, ContainerItem, TaskItem } from "../lib/types";
 import { useToast } from "./ToastProvider";
-import { VoxelBadge } from "./VoxelBadge";
 import { VoxelButton } from "./VoxelButton";
 import { VoxelCombobox } from "./VoxelCombobox";
 import { VoxelSelect } from "./VoxelSelect";
 
+export interface TaskFormDraft {
+  editingTaskId: number | null;
+  name: string;
+  description: string;
+  actionType: "shell" | "http" | "docker";
+  command: string;
+  cwd: string;
+  timeoutSec: number;
+  httpMethod: string;
+  httpUrl: string;
+  httpHeaders: string;
+  httpBody: string;
+  httpConnId: string;
+  dockerContainer: string;
+  dockerOp: "restart" | "start" | "stop";
+  triggerType: "manual" | "cron" | "webhook" | "system_event";
+  cronExpr: string;
+  eventType: string;
+  eventThreshold: number;
+  notifyOn: "fail_only" | "always" | "never";
+  notifierIds: number[];
+  allowAgent: boolean;
+  requiresApproval: boolean;
+  enabled: boolean;
+}
+
 interface TaskFormModalProps {
   open: boolean;
   editingTask: TaskItem | null;
+  initialDraft?: TaskFormDraft | null;
   lanIp: string;
   connections: ConnectionItem[];
   containers: ContainerItem[];
   onClose: () => void;
   onSaved: () => void;
-}
-
-interface StreamFrame {
-  type?: string;
-  line?: string;
-  status?: string;
-  exit_code?: number | null;
-  duration_ms?: number | null;
+  onTestRunStarted: (payload: { runId: number; label: string; draft: TaskFormDraft }) => void;
 }
 
 export function TaskFormModal({
   open,
   editingTask,
+  initialDraft = null,
   lanIp,
   connections,
   containers,
   onClose,
   onSaved,
+  onTestRunStarted,
 }: TaskFormModalProps) {
   const { pushToast } = useToast();
+  const { t } = useI18n();
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [actionType, setActionType] = useState<"shell" | "http" | "docker">("shell");
@@ -67,24 +89,40 @@ export function TaskFormModal({
   const [enabled, setEnabled] = useState(true);
 
   const [saving, setSaving] = useState(false);
+  const [startingTest, setStartingTest] = useState(false);
   const [webhookTokenOnce, setWebhookTokenOnce] = useState<string | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
-
-  // Live SSE Test Run state
-  const [testRunId, setTestRunId] = useState<number | null>(null);
-  const [testLines, setTestLines] = useState<string[]>([]);
-  const [testDone, setTestDone] = useState<{ status: string; exit_code: number | null } | null>(
-    null,
-  );
-  const [testing, setTesting] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setWebhookTokenOnce(null);
-    setTestRunId(null);
-    setTestLines([]);
-    setTestDone(null);
-    setTesting(false);
+    setStartingTest(false);
+
+    if (initialDraft) {
+      setName(initialDraft.name);
+      setDescription(initialDraft.description);
+      setActionType(initialDraft.actionType);
+      setCommand(initialDraft.command);
+      setCwd(initialDraft.cwd);
+      setTimeoutSec(initialDraft.timeoutSec);
+      setHttpMethod(initialDraft.httpMethod);
+      setHttpUrl(initialDraft.httpUrl);
+      setHttpHeaders(initialDraft.httpHeaders);
+      setHttpBody(initialDraft.httpBody);
+      setHttpConnId(initialDraft.httpConnId);
+      setDockerContainer(initialDraft.dockerContainer);
+      setDockerOp(initialDraft.dockerOp);
+      setTriggerType(initialDraft.triggerType);
+      setCronExpr(initialDraft.cronExpr);
+      setEventType(initialDraft.eventType);
+      setEventThreshold(initialDraft.eventThreshold);
+      setNotifyOn(initialDraft.notifyOn);
+      setNotifierIds(initialDraft.notifierIds);
+      setAllowAgent(initialDraft.allowAgent);
+      setRequiresApproval(initialDraft.requiresApproval);
+      setEnabled(initialDraft.enabled);
+      return;
+    }
 
     if (editingTask) {
       setName(editingTask.name);
@@ -102,7 +140,7 @@ export function TaskFormModal({
       );
       setHttpConnId(cfg.connection_id ? String(cfg.connection_id) : "");
       setDockerContainer(String(cfg.container_name ?? ""));
-      setDockerOp((String(cfg.operation ?? "restart") as "restart" | "start" | "stop"));
+      setDockerOp(String(cfg.operation ?? "restart") as "restart" | "start" | "stop");
 
       setTriggerType(editingTask.trigger_type);
       setCronExpr(String(editingTask.trigger_config?.cron_expr ?? "0 3 * * *"));
@@ -138,29 +176,35 @@ export function TaskFormModal({
       setRequiresApproval(false);
       setEnabled(true);
     }
-  }, [open, editingTask, containers]);
-
-  const handleOutputFrame = useCallback((frame: StreamFrame) => {
-    if (frame.line !== undefined) {
-      setTestLines((prev) => [...prev, frame.line!]);
-    }
-  }, []);
-
-  const handleDoneFrame = useCallback((frame: StreamFrame) => {
-    setTestDone({ status: frame.status ?? "finished", exit_code: frame.exit_code ?? null });
-    setTesting(false);
-  }, []);
-
-  useSSE<StreamFrame>({
-    url: testRunId ? `/api/task-runs/${testRunId}/stream` : null,
-    enabled: Boolean(testRunId) && !testDone,
-    events: {
-      output: handleOutputFrame,
-      done: handleDoneFrame,
-    },
-  });
+  }, [open, editingTask, initialDraft, containers]);
 
   if (!open) return null;
+
+  const snapshotDraft = (): TaskFormDraft => ({
+    editingTaskId: editingTask?.id ?? initialDraft?.editingTaskId ?? null,
+    name,
+    description,
+    actionType,
+    command,
+    cwd,
+    timeoutSec,
+    httpMethod,
+    httpUrl,
+    httpHeaders,
+    httpBody,
+    httpConnId,
+    dockerContainer,
+    dockerOp,
+    triggerType,
+    cronExpr,
+    eventType,
+    eventThreshold,
+    notifyOn,
+    notifierIds,
+    allowAgent,
+    requiresApproval,
+    enabled,
+  });
 
   const buildActionConfig = (): Record<string, unknown> => {
     if (actionType === "shell") {
@@ -202,21 +246,25 @@ export function TaskFormModal({
   };
 
   const handleTestRun = async () => {
-    setTestLines([]);
-    setTestDone(null);
-    setTestRunId(null);
-    setTesting(true);
+    setStartingTest(true);
     try {
       const actionConfig = buildActionConfig();
+      const draftName = name.trim() || "Draft Task";
       const res = await api.testRunTask({
-        name: name.trim() || "Draft Task",
+        name: draftName,
         action_type: actionType,
         action_config: actionConfig,
       });
-      setTestRunId(res.run_id);
+      const draft = snapshotDraft();
+      onTestRunStarted({
+        runId: res.run_id,
+        label: `Test Run: ${draftName}`,
+        draft,
+      });
     } catch (err) {
-      setTesting(false);
       pushToast("error", err instanceof Error ? err.message : "Test Run failed to start");
+    } finally {
+      setStartingTest(false);
     }
   };
 
@@ -237,11 +285,12 @@ export function TaskFormModal({
         requires_approval: requiresApproval,
         enabled,
       };
-      const saved = editingTask
-        ? await api.updateTask(editingTask.id, payload)
+      const targetId = editingTask?.id ?? initialDraft?.editingTaskId ?? null;
+      const saved = targetId
+        ? await api.updateTask(targetId, payload)
         : await api.createTask(payload);
 
-      pushToast("success", editingTask ? `Updated task "${saved.name}"` : `Created task "${saved.name}"`);
+      pushToast("success", targetId ? `Updated task "${saved.name}"` : `Created task "${saved.name}"`);
       onSaved();
       if (saved.webhook_token_once) {
         setWebhookTokenOnce(saved.webhook_token_once);
@@ -259,19 +308,27 @@ export function TaskFormModal({
     setNotifierIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
+  const isEditing = Boolean(editingTask || initialDraft?.editingTaskId);
+
   return (
-    <div className="fixed inset-0 z-[300] flex items-center justify-center p-4" role="dialog" aria-modal="true">
+    <div
+      className="fixed inset-0 z-[300] flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+    >
       <div className="fixed inset-0 bg-[#4A3728]/40 backdrop-blur-[1px]" onClick={onClose} />
       <div className="relative z-10 w-full max-w-2xl max-h-[90dvh] overflow-y-auto voxel-card voxel-enter p-6 space-y-5">
         <div className="flex items-center justify-between gap-2 pb-3 border-b border-border-voxel">
-          <h2 className="text-lg font-extrabold text-ink">
-            {editingTask ? `Edit Task: ${editingTask.name}` : "New Dynamic Task"}
+          <h2 className="text-lg font-extrabold text-ink truncate">
+            {isEditing
+              ? t("task.editTitle", { name: editingTask?.name ?? name })
+              : t("task.newTitle")}
           </h2>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-control text-ink-secondary hover:bg-surface-muted"
-            aria-label="Close modal"
+            className="p-1.5 rounded-control text-ink-secondary hover:bg-surface-muted shrink-0"
+            aria-label={t("common.close")}
           >
             <X className="w-5 h-5" />
           </button>
@@ -281,11 +338,9 @@ export function TaskFormModal({
           <div className="space-y-4">
             <div className="p-4 rounded-control bg-voxel-green-tint border border-[#B8E8CB] space-y-2">
               <div className="text-sm font-extrabold text-voxel-green-deep">
-                Webhook Token Created (Shown Once)
+                {t("task.webhookTokenTitle")}
               </div>
-              <p className="text-xs text-ink-secondary">
-                Copy this secret token now. Only its SHA-256 hash is stored in SQLite.
-              </p>
+              <p className="text-xs text-ink-secondary">{t("task.webhookTokenDesc")}</p>
               <div className="flex items-center gap-2">
                 <code className="flex-1 px-3 py-2 rounded bg-surface border border-border-voxel font-metric text-xs break-all">
                   {webhookTokenOnce}
@@ -299,13 +354,13 @@ export function TaskFormModal({
                   }}
                 >
                   {copiedToken ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                  {copiedToken ? "Copied" : "Copy"}
+                  {copiedToken ? t("common.copied") : t("common.copy")}
                 </VoxelButton>
               </div>
             </div>
             <div className="flex justify-end">
               <VoxelButton variant="primary" onClick={onClose}>
-                Done
+                {t("common.done")}
               </VoxelButton>
             </div>
           </div>
@@ -313,7 +368,7 @@ export function TaskFormModal({
           <form onSubmit={handleSave} className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1">
-                <label className="block text-xs font-bold text-ink">Task Name</label>
+                <label className="block text-xs font-bold text-ink">{t("task.name")}</label>
                 <input
                   required
                   value={name}
@@ -323,32 +378,32 @@ export function TaskFormModal({
                 />
               </div>
               <div className="space-y-1">
-                <label className="block text-xs font-bold text-ink">Description</label>
+                <label className="block text-xs font-bold text-ink">{t("task.description")}</label>
                 <input
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   className="voxel-input"
-                  placeholder="Optional note about what this task does"
+                  placeholder="Optional note..."
                 />
               </div>
             </div>
 
             {/* Action Type Selector */}
             <div className="space-y-2">
-              <label className="block text-xs font-bold text-ink">Action Type</label>
+              <label className="block text-xs font-bold text-ink">{t("task.actionType")}</label>
               <div className="grid grid-cols-3 gap-2">
-                {(["shell", "http", "docker"] as const).map((t) => (
+                {(["shell", "http", "docker"] as const).map((typeOpt) => (
                   <button
-                    key={t}
+                    key={typeOpt}
                     type="button"
-                    onClick={() => setActionType(t)}
+                    onClick={() => setActionType(typeOpt)}
                     className={`py-2 px-3 rounded-control text-xs font-extrabold uppercase border-[1.5px] transition-colors ${
-                      actionType === t
+                      actionType === typeOpt
                         ? "bg-voxel-green text-surface border-voxel-green-deep shadow-[0_2px_0_var(--green-deep)]"
                         : "bg-surface text-ink-secondary border-border-voxel hover:bg-surface-muted"
                     }`}
                   >
-                    {t}
+                    {typeOpt}
                   </button>
                 ))}
               </div>
@@ -358,21 +413,21 @@ export function TaskFormModal({
             {actionType === "shell" && (
               <div className="p-4 rounded-control bg-surface-muted/50 border border-border-voxel space-y-3">
                 <div className="space-y-1">
-                  <label className="block text-xs font-bold text-ink">Shell Command</label>
+                  <label className="block text-xs font-bold text-ink">
+                    {t("task.shellCommand")}
+                  </label>
                   <textarea
                     required
                     rows={3}
                     value={command}
                     onChange={(e) => setCommand(e.target.value)}
                     className="voxel-input font-metric text-xs"
-                    placeholder="df -h && ls -la /app/scripts"
+                    placeholder="sh /app/scripts/deploy_project.sh my-project main"
                   />
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1">
-                    <label className="block text-xs font-bold text-ink">
-                      Working Directory (optional)
-                    </label>
+                    <label className="block text-xs font-bold text-ink">{t("task.cwd")}</label>
                     <input
                       value={cwd}
                       onChange={(e) => setCwd(e.target.value)}
@@ -381,9 +436,7 @@ export function TaskFormModal({
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="block text-xs font-bold text-ink">
-                      Mandatory Timeout (seconds)
-                    </label>
+                    <label className="block text-xs font-bold text-ink">{t("task.timeout")}</label>
                     <input
                       type="number"
                       min={1}
@@ -402,7 +455,7 @@ export function TaskFormModal({
               <div className="p-4 rounded-control bg-surface-muted/50 border border-border-voxel space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                   <div className="space-y-1">
-                    <label className="block text-xs font-bold text-ink">Method</label>
+                    <label className="block text-xs font-bold text-ink">{t("task.method")}</label>
                     <VoxelSelect
                       value={httpMethod}
                       onChange={setHttpMethod}
@@ -414,7 +467,9 @@ export function TaskFormModal({
                     />
                   </div>
                   <div className="sm:col-span-3 space-y-1">
-                    <label className="block text-xs font-bold text-ink">Target URL</label>
+                    <label className="block text-xs font-bold text-ink">
+                      {t("task.targetUrl")}
+                    </label>
                     <input
                       required
                       value={httpUrl}
@@ -426,14 +481,14 @@ export function TaskFormModal({
                 </div>
                 <div className="space-y-1">
                   <label className="block text-xs font-bold text-ink">
-                    Vault Secret Injection (optional)
+                    {t("task.vaultInjection")}
                   </label>
                   <VoxelSelect
                     value={httpConnId}
                     onChange={setHttpConnId}
                     className="text-xs"
                     options={[
-                      { value: "", label: "None" },
+                      { value: "", label: t("common.none") },
                       ...connections.map((c) => ({
                         value: String(c.id),
                         label: `${c.name} (${c.provider})`,
@@ -443,7 +498,9 @@ export function TaskFormModal({
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1">
-                    <label className="block text-xs font-bold text-ink">Headers (JSON)</label>
+                    <label className="block text-xs font-bold text-ink">
+                      {t("task.headersJson")}
+                    </label>
                     <textarea
                       rows={2}
                       value={httpHeaders}
@@ -452,7 +509,9 @@ export function TaskFormModal({
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="block text-xs font-bold text-ink">Body (optional)</label>
+                    <label className="block text-xs font-bold text-ink">
+                      {t("task.bodyOptional")}
+                    </label>
                     <textarea
                       rows={2}
                       value={httpBody}
@@ -467,7 +526,9 @@ export function TaskFormModal({
             {actionType === "docker" && (
               <div className="p-4 rounded-control bg-surface-muted/50 border border-border-voxel grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="block text-xs font-bold text-ink">Container Name</label>
+                  <label className="block text-xs font-bold text-ink">
+                    {t("task.containerName")}
+                  </label>
                   <VoxelCombobox
                     required
                     value={dockerContainer}
@@ -483,7 +544,7 @@ export function TaskFormModal({
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="block text-xs font-bold text-ink">Operation</label>
+                  <label className="block text-xs font-bold text-ink">{t("task.operation")}</label>
                   <VoxelSelect
                     value={dockerOp}
                     onChange={(v) => setDockerOp(v as "restart" | "start" | "stop")}
@@ -501,7 +562,7 @@ export function TaskFormModal({
             {/* Trigger Configuration */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1">
-                <label className="block text-xs font-bold text-ink">Trigger Type</label>
+                <label className="block text-xs font-bold text-ink">{t("task.triggerType")}</label>
                 <VoxelSelect
                   value={triggerType}
                   onChange={(v) =>
@@ -509,19 +570,17 @@ export function TaskFormModal({
                   }
                   className="text-sm"
                   options={[
-                    { value: "manual", label: "Manual" },
-                    { value: "cron", label: "Cron Schedule (Hot-Reload)" },
-                    { value: "webhook", label: "Inbound Webhook Token" },
-                    { value: "system_event", label: "System Event" },
+                    { value: "manual", label: t("task.triggerManual") },
+                    { value: "cron", label: t("task.triggerCron") },
+                    { value: "webhook", label: t("task.triggerWebhook") },
+                    { value: "system_event", label: t("task.triggerSystem") },
                   ]}
                 />
               </div>
 
               {triggerType === "cron" && (
                 <div className="space-y-1">
-                  <label className="block text-xs font-bold text-ink">
-                    Cron Expression (Asia/Jakarta)
-                  </label>
+                  <label className="block text-xs font-bold text-ink">{t("task.cronExpr")}</label>
                   <input
                     required
                     value={cronExpr}
@@ -535,7 +594,7 @@ export function TaskFormModal({
               {triggerType === "system_event" && (
                 <div className="grid grid-cols-2 gap-2">
                   <div className="space-y-1">
-                    <label className="block text-xs font-bold text-ink">Event</label>
+                    <label className="block text-xs font-bold text-ink">{t("task.event")}</label>
                     <VoxelSelect
                       value={eventType}
                       onChange={setEventType}
@@ -547,7 +606,9 @@ export function TaskFormModal({
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="block text-xs font-bold text-ink">Threshold %</label>
+                    <label className="block text-xs font-bold text-ink">
+                      {t("task.threshold")}
+                    </label>
                     <input
                       type="number"
                       value={eventThreshold}
@@ -562,15 +623,15 @@ export function TaskFormModal({
             {/* Notifications & Agent Permissions */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
               <div className="space-y-2">
-                <label className="block text-xs font-bold text-ink">Notify On</label>
+                <label className="block text-xs font-bold text-ink">{t("task.notifyOn")}</label>
                 <VoxelSelect
                   value={notifyOn}
                   onChange={(v) => setNotifyOn(v as "fail_only" | "always" | "never")}
                   className="text-xs"
                   options={[
-                    { value: "fail_only", label: "Failures & Timeouts Only" },
-                    { value: "always", label: "Always Notify" },
-                    { value: "never", label: "Never" },
+                    { value: "fail_only", label: t("task.notifyFailOnly") },
+                    { value: "always", label: t("task.notifyAlways") },
+                    { value: "never", label: t("task.notifyNever") },
                   ]}
                 />
                 {connections.length > 0 && notifyOn !== "never" && (
@@ -599,7 +660,7 @@ export function TaskFormModal({
               </div>
 
               <div className="space-y-2 p-3 rounded-control bg-surface-muted/40 border border-border-voxel">
-                <div className="text-xs font-bold text-ink">Hermes Agent Guardrails</div>
+                <div className="text-xs font-bold text-ink">{t("task.hermesGuardrails")}</div>
                 <label className="flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
                   <input
                     type="checkbox"
@@ -607,7 +668,7 @@ export function TaskFormModal({
                     onChange={(e) => setAllowAgent(e.target.checked)}
                     className="accent-voxel-green"
                   />
-                  Allow Hermes Agent to invoke this task
+                  {t("task.allowAgent")}
                 </label>
                 <label className="flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
                   <input
@@ -616,7 +677,7 @@ export function TaskFormModal({
                     onChange={(e) => setRequiresApproval(e.target.checked)}
                     className="accent-sunny-amber"
                   />
-                  Require Tier 3 Owner Approval (202 Queue)
+                  {t("task.requireApproval")}
                 </label>
                 <label className="flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
                   <input
@@ -625,64 +686,33 @@ export function TaskFormModal({
                     onChange={(e) => setEnabled(e.target.checked)}
                     className="accent-voxel-green"
                   />
-                  Enabled
+                  {t("common.enabled")}
                 </label>
               </div>
             </div>
-
-            {/* Live Test Run Output Console */}
-            {(testing || testLines.length > 0 || testDone) && (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-bold text-ink inline-flex items-center gap-1.5">
-                    <Terminal className="w-3.5 h-3.5" />
-                    Test Run Live Output (SSE)
-                  </span>
-                  {testDone ? (
-                    <VoxelBadge
-                      tone={testDone.status === "success" ? "green" : "coral"}
-                      mono
-                    >
-                      {testDone.status} (exit {testDone.exit_code ?? 0})
-                    </VoxelBadge>
-                  ) : (
-                    <VoxelBadge tone="blue" mono>
-                      running
-                    </VoxelBadge>
-                  )}
-                </div>
-                <div className="voxel-console max-h-44 overflow-auto p-3 text-xs space-y-0.5">
-                  {testLines.length === 0 ? (
-                    <div className="text-[#C9BDAA]">Waiting for output...</div>
-                  ) : (
-                    testLines.map((line, i) => (
-                      <div key={i} className="whitespace-pre-wrap break-all">
-                        {line}
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-            )}
 
             {/* Modal Footer */}
             <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-border-voxel">
               <VoxelButton
                 type="button"
                 variant="secondary"
-                disabled={testing}
+                disabled={startingTest}
                 onClick={() => void handleTestRun()}
               >
                 <Play className="w-4 h-4" />
-                {testing ? "Streaming..." : "Test Run"}
+                {startingTest ? t("task.starting") : t("task.testRun")}
               </VoxelButton>
 
               <div className="flex items-center gap-2">
                 <VoxelButton type="button" variant="ghost" onClick={onClose}>
-                  Cancel
+                  {t("common.cancel")}
                 </VoxelButton>
                 <VoxelButton type="submit" variant="primary" disabled={saving}>
-                  {saving ? "Saving..." : editingTask ? "Save Changes" : "Create Task"}
+                  {saving
+                    ? t("common.saving")
+                    : isEditing
+                      ? t("common.saveChanges")
+                      : t("task.createTask")}
                 </VoxelButton>
               </div>
             </div>

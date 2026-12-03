@@ -17,6 +17,7 @@ import {
   Zap,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { useI18n } from "../lib/i18n";
 import { formatJakartaTime } from "../lib/time";
 import type { ApiKeyItem, ApprovalItem, ConnectionItem, User } from "../lib/types";
 import { EmptyState } from "../components/EmptyState";
@@ -36,11 +37,11 @@ interface ConnectionsAccessProps {
 }
 
 const ALL_SCOPES = [
-  { id: "read", label: "read", desc: "Tier 1: Overview, containers, logs, ports, tasks" },
-  { id: "run_task", label: "run_task", desc: "Tier 2: Invoke allow_agent tasks" },
-  { id: "docker_control", label: "docker_control", desc: "Tier 2: Restart containers (stop -> Tier 3)" },
-  { id: "github_sync", label: "github_sync", desc: "Tier 2: Trigger GitHub sync checks" },
-  { id: "manage_issues", label: "manage_issues", desc: "Tier 2: Open GitHub issues" },
+  { id: "read", label: "read", descKey: "conn.scope.read" },
+  { id: "run_task", label: "run_task", descKey: "conn.scope.run_task" },
+  { id: "docker_control", label: "docker_control", descKey: "conn.scope.docker_control" },
+  { id: "github_sync", label: "github_sync", descKey: "conn.scope.github_sync" },
+  { id: "manage_issues", label: "manage_issues", descKey: "conn.scope.manage_issues" },
 ];
 
 export function ConnectionsAccess({
@@ -52,6 +53,7 @@ export function ConnectionsAccess({
   refreshSignal,
 }: ConnectionsAccessProps) {
   const { pushToast } = useToast();
+  const { t } = useI18n();
   const [connections, setConnections] = useState<ConnectionItem[]>([]);
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
@@ -259,20 +261,17 @@ export function ConnectionsAccess({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-2xl font-extrabold text-ink">Connections &amp; Access</h1>
-          <p className="text-sm text-ink-secondary">
-            Fernet-encrypted Connections Vault, Hermes Agent Scoped API Keys, Tier 3 Approvals, and
-            owner account security.
-          </p>
+          <h1 className="text-2xl font-extrabold text-ink">{t("conn.title")}</h1>
+          <p className="text-sm text-ink-secondary">{t("conn.subtitle")}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <VoxelButton size="sm" variant="secondary" onClick={() => void loadAll()}>
             <RefreshCw className="w-3.5 h-3.5" />
-            Refresh
+            {t("common.refresh")}
           </VoxelButton>
           <VoxelButton size="sm" variant="primary" onClick={onOpenAddConnection}>
             <Plus className="w-3.5 h-3.5" />
-            Add Connection
+            {t("conn.addConnection")}
           </VoxelButton>
         </div>
       </div>
@@ -282,9 +281,9 @@ export function ConnectionsAccess({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 flex-wrap min-w-0">
             <ShieldAlert className="w-5 h-5 text-sunny-amber shrink-0" />
-            <h2 className="text-lg font-extrabold text-ink">Tier 3 Approval Queue</h2>
+            <h2 className="text-lg font-extrabold text-ink">{t("conn.approvalQueue")}</h2>
             <VoxelBadge tone={pendingApprovals.length > 0 ? "amber" : "green"} mono>
-              {pendingApprovals.length} pending
+              {t("conn.pendingCount", { count: pendingApprovals.length })}
             </VoxelBadge>
           </div>
         </div>
@@ -319,7 +318,8 @@ export function ConnectionsAccess({
                     </VoxelBadge>
                   </div>
                   <span className="text-xs font-metric text-ink-secondary">
-                    Requested by {req.requested_by} &middot; {formatJakartaTime(req.created_at)}
+                    {t("conn.requestedBy", { who: req.requested_by })} &middot;{" "}
+                    {formatJakartaTime(req.created_at, t("common.never"))}
                   </span>
                 </div>
                 {req.reason && <p className="text-xs text-ink">{req.reason}</p>}
@@ -335,7 +335,7 @@ export function ConnectionsAccess({
                       onClick={() => void handleResolveApproval(req.id, "approve")}
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      Approve &amp; Execute
+                      {t("conn.approveExecute")}
                     </VoxelButton>
                     <VoxelButton
                       size="sm"
@@ -343,7 +343,7 @@ export function ConnectionsAccess({
                       disabled={busyKey === `approval:${req.id}`}
                       onClick={() => void handleResolveApproval(req.id, "reject")}
                     >
-                      Reject
+                      {t("overview.reject")}
                     </VoxelButton>
                   </div>
                 )}
@@ -353,8 +353,8 @@ export function ConnectionsAccess({
         ) : (
           <EmptyState
             icon={ShieldCheck}
-            title="Approval queue is clear"
-            description="High-impact Hermes Agent calls (tasks requiring approval or destructive container stop actions) pause here for owner consent."
+            title={t("conn.approvalClearTitle")}
+            description={t("conn.approvalClearDesc")}
           />
         )}
       </VoxelCard>
@@ -365,12 +365,12 @@ export function ConnectionsAccess({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 flex-wrap min-w-0">
               <Lock className="w-5 h-5 text-voxel-green shrink-0" />
-              <h2 className="text-lg font-extrabold text-ink">Connections Vault</h2>
-              <VoxelBadge tone="green">Fernet Encrypted</VoxelBadge>
+              <h2 className="text-lg font-extrabold text-ink">{t("conn.vault")}</h2>
+              <VoxelBadge tone="green">{t("conn.fernetEncrypted")}</VoxelBadge>
             </div>
             <VoxelButton size="sm" variant="secondary" onClick={onOpenAddConnection}>
               <Plus className="w-3.5 h-3.5" />
-              Add
+              {t("conn.add")}
             </VoxelButton>
           </div>
 
@@ -385,7 +385,7 @@ export function ConnectionsAccess({
                         {conn.provider}
                       </VoxelBadge>
                       <VoxelBadge tone={conn.configured ? "green" : "coral"}>
-                        {conn.configured ? "Configured" : "Key Error"}
+                        {conn.configured ? t("conn.configured") : t("conn.keyError")}
                       </VoxelBadge>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -396,13 +396,13 @@ export function ConnectionsAccess({
                         onClick={() => void handleTestConnection(conn)}
                       >
                         <Zap className="w-3.5 h-3.5 text-sunny-amber" />
-                        Test Connection
+                        {t("conn.testConnection")}
                       </VoxelButton>
                       <VoxelButton
                         size="sm"
                         variant="secondary"
                         onClick={() => onEditConnection(conn)}
-                        title="Edit connection"
+                        title={t("common.edit")}
                         aria-label={`Edit connection ${conn.name}`}
                       >
                         <Edit3 className="w-3.5 h-3.5" />
@@ -434,9 +434,9 @@ export function ConnectionsAccess({
           ) : (
             <EmptyState
               icon={Lock}
-              title="Vault is empty"
-              description="Store Telegram bots, Discord webhooks, GitHub PATs, or Hermes Agent webhook endpoints encrypted with Fernet."
-              actionLabel="Add Connection"
+              title={t("conn.vaultEmptyTitle")}
+              description={t("conn.vaultEmptyDesc")}
+              actionLabel={t("conn.addConnection")}
               onAction={onOpenAddConnection}
             />
           )}
@@ -447,7 +447,7 @@ export function ConnectionsAccess({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <Bot className="w-5 h-5 text-cube-blue shrink-0" />
-              <h2 className="text-lg font-extrabold text-ink">Hermes API Keys</h2>
+              <h2 className="text-lg font-extrabold text-ink">{t("conn.hermesKeys")}</h2>
             </div>
             <button
               type="button"
@@ -465,7 +465,7 @@ export function ConnectionsAccess({
           {createdPlaintextKey && (
             <div className="p-3.5 rounded-control bg-voxel-green-tint border border-[#B8E8CB] space-y-2">
               <div className="text-xs font-extrabold text-voxel-green-deep">
-                Copy Key Now — Shown Once Only
+                {t("conn.keyOnceTitle")}
               </div>
               <div className="flex items-center gap-2">
                 <code className="flex-1 px-2.5 py-1.5 rounded bg-surface border border-border-voxel font-metric text-[11px] break-all">
@@ -490,7 +490,7 @@ export function ConnectionsAccess({
             className="p-3.5 rounded-control bg-surface-muted/50 border border-border-voxel space-y-3"
           >
             <div className="space-y-1">
-              <label className="block text-xs font-bold text-ink">Key Label</label>
+              <label className="block text-xs font-bold text-ink">{t("conn.keyLabel")}</label>
               <input
                 required
                 value={newKeyName}
@@ -501,7 +501,7 @@ export function ConnectionsAccess({
             </div>
 
             <div className="space-y-1.5">
-              <span className="block text-xs font-bold text-ink">Granted Scopes</span>
+              <span className="block text-xs font-bold text-ink">{t("conn.grantedScopes")}</span>
               <div className="space-y-1.5">
                 {ALL_SCOPES.map((sc) => (
                   <label
@@ -516,7 +516,7 @@ export function ConnectionsAccess({
                     />
                     <span>
                       <strong className="font-metric text-ink">{sc.label}</strong>
-                      <span className="text-ink-secondary block text-[11px]">{sc.desc}</span>
+                      <span className="text-ink-secondary block text-[11px]">{t(sc.descKey)}</span>
                     </span>
                   </label>
                 ))}
@@ -531,7 +531,7 @@ export function ConnectionsAccess({
               className="w-full"
             >
               <KeyRound className="w-3.5 h-3.5" />
-              Issue Scoped X-API-Key
+              {t("conn.issueKey")}
             </VoxelButton>
           </form>
 
@@ -545,13 +545,13 @@ export function ConnectionsAccess({
                       <div className="space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-extrabold text-ink">
-                            Edit API Key ({k.key_prefix}••••)
+                            {t("conn.editKeyTitle")} ({k.key_prefix}••••)
                           </span>
                           <button
                             type="button"
                             onClick={() => setEditingKeyId(null)}
                             className="p-1 rounded hover:bg-surface-muted text-ink-secondary"
-                            aria-label="Cancel edit API key"
+                            aria-label={t("common.cancel")}
                           >
                             <X className="w-3.5 h-3.5" />
                           </button>
@@ -561,7 +561,7 @@ export function ConnectionsAccess({
                           value={editKeyName}
                           onChange={(e) => setEditKeyName(e.target.value)}
                           className="voxel-input text-xs"
-                          placeholder="Key label"
+                          placeholder={t("conn.keyLabel")}
                         />
                         <div className="flex flex-wrap gap-1.5">
                           {ALL_SCOPES.map((sc) => {
@@ -590,7 +590,7 @@ export function ConnectionsAccess({
                               onChange={(e) => setEditKeyActive(e.target.checked)}
                               className="accent-voxel-green"
                             />
-                            {editKeyActive ? "Active" : "Disabled"}
+                            {editKeyActive ? t("common.active") : t("common.disabled")}
                           </label>
                           <div className="flex items-center gap-1.5">
                             <VoxelButton
@@ -598,7 +598,7 @@ export function ConnectionsAccess({
                               variant="ghost"
                               onClick={() => setEditingKeyId(null)}
                             >
-                              Cancel
+                              {t("common.cancel")}
                             </VoxelButton>
                             <VoxelButton
                               size="sm"
@@ -606,7 +606,7 @@ export function ConnectionsAccess({
                               disabled={busyKey === `save-key:${k.id}`}
                               onClick={() => void handleSaveApiKey(k.id)}
                             >
-                              Save
+                              {t("common.save")}
                             </VoxelButton>
                           </div>
                         </div>
@@ -621,7 +621,7 @@ export function ConnectionsAccess({
                             </span>
                             {!k.is_active && (
                               <VoxelBadge tone="amber" mono>
-                                disabled
+                                {t("common.disabled")}
                               </VoxelBadge>
                             )}
                           </div>
@@ -630,7 +630,7 @@ export function ConnectionsAccess({
                               size="sm"
                               variant="secondary"
                               onClick={() => startEditKey(k)}
-                              title="Edit API Key"
+                              title={t("common.edit")}
                               aria-label={`Edit API key ${k.name}`}
                             >
                               <Edit3 className="w-3 h-3" />
@@ -640,7 +640,7 @@ export function ConnectionsAccess({
                               variant="ghost"
                               disabled={busyKey === `revoke:${k.id}`}
                               onClick={() => void handleRevokeKey(k)}
-                              title="Revoke API Key"
+                              title={t("common.delete")}
                               aria-label={`Revoke API key ${k.name}`}
                             >
                               <Trash2 className="w-3.5 h-3.5 text-lava-coral" />
@@ -655,7 +655,7 @@ export function ConnectionsAccess({
                           ))}
                         </div>
                         <div className="text-[11px] font-metric text-ink-secondary">
-                          Last used: {formatJakartaTime(k.last_used_at)}
+                          {t("conn.lastUsed")}: {formatJakartaTime(k.last_used_at, t("common.never"))}
                         </div>
                       </>
                     )}
@@ -671,7 +671,7 @@ export function ConnectionsAccess({
       <VoxelCard className="voxel-enter max-w-xl space-y-4">
         <div className="flex flex-wrap items-center gap-2">
           <UserCog className="w-5 h-5 text-ink-secondary shrink-0" />
-          <h2 className="text-lg font-extrabold text-ink">Owner Account</h2>
+          <h2 className="text-lg font-extrabold text-ink">{t("conn.ownerAccount")}</h2>
           <VoxelBadge tone="neutral" mono>
             {user.username}
           </VoxelBadge>
@@ -680,7 +680,9 @@ export function ConnectionsAccess({
         <form onSubmit={handleChangePassword} className="space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1">
-              <label className="block text-xs font-bold text-ink">Current Password</label>
+              <label className="block text-xs font-bold text-ink">
+                {t("conn.currentPassword")}
+              </label>
               <input
                 required
                 type="password"
@@ -690,7 +692,7 @@ export function ConnectionsAccess({
               />
             </div>
             <div className="space-y-1">
-              <label className="block text-xs font-bold text-ink">New Password (min 8 chars)</label>
+              <label className="block text-xs font-bold text-ink">{t("conn.newPassword")}</label>
               <input
                 required
                 minLength={8}
@@ -703,7 +705,7 @@ export function ConnectionsAccess({
           </div>
           <VoxelButton type="submit" size="sm" variant="secondary" disabled={changingPassword}>
             <Lock className="w-3.5 h-3.5" />
-            {changingPassword ? "Updating..." : "Update Password"}
+            {changingPassword ? t("conn.updating") : t("conn.updatePassword")}
           </VoxelButton>
         </form>
       </VoxelCard>

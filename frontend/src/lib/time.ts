@@ -1,11 +1,24 @@
 const JAKARTA_TZ = "Asia/Jakarta";
 
-export function formatJakartaTime(iso: string | null | undefined): string {
-  if (!iso) return "Never";
+function parseIsoDate(iso: string): Date | null {
+  // Trim nanosecond fractional precision (>3 digits) from Docker/RFC3339 timestamps
+  const trimmedFraction = iso.replace(/(\.\d{3})\d+/, "$1");
+  const normalized =
+    trimmedFraction.endsWith("Z") || /[+-]\d{2}:\d{2}$/.test(trimmedFraction)
+      ? trimmedFraction
+      : `${trimmedFraction}Z`;
+  const date = new Date(normalized);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+export function formatJakartaTime(
+  iso: string | null | undefined,
+  emptyLabel = "Never",
+): string {
+  if (!iso) return emptyLabel;
   try {
-    const normalized = iso.endsWith("Z") || /[+-]\d{2}:\d{2}$/.test(iso) ? iso : `${iso}Z`;
-    const date = new Date(normalized);
-    if (Number.isNaN(date.getTime())) return iso;
+    const date = parseIsoDate(iso);
+    if (!date) return iso;
     return new Intl.DateTimeFormat("en-GB", {
       timeZone: JAKARTA_TZ,
       day: "2-digit",
@@ -17,6 +30,29 @@ export function formatJakartaTime(iso: string | null | undefined): string {
     }).format(date);
   } catch {
     return iso;
+  }
+}
+
+/**
+ * Format any ISO timestamp (or current time if omitted) into compact HH:MM:SS (24-hour).
+ */
+export function formatCompactTime(input?: string | Date | null): string {
+  try {
+    const date =
+      input instanceof Date
+        ? input
+        : typeof input === "string" && input.trim()
+          ? parseIsoDate(input.trim()) ?? new Date()
+          : new Date();
+    return new Intl.DateTimeFormat("en-GB", {
+      timeZone: JAKARTA_TZ,
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    }).format(date);
+  } catch {
+    return "--:--:--";
   }
 }
 

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Copy,
+  Edit3,
   ExternalLink,
   GitBranch,
+  Globe,
   Lock,
   Pause,
   Play,
@@ -14,10 +16,11 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../lib/api";
-import { resolvePortUrl } from "../lib/host";
+import { formatUrlLabel, resolveHostLanIp, resolvePortUrl } from "../lib/host";
+import { useI18n } from "../lib/i18n";
 import { getRouteQueryParam, setRouteQueryParam } from "../lib/router";
 import { useSSE } from "../lib/sse";
-import { formatJakartaTime } from "../lib/time";
+import { formatCompactTime, formatJakartaTime } from "../lib/time";
 import type { ContainerInspect, ContainerItem } from "../lib/types";
 import { SkeletonBlock } from "./SkeletonBlock";
 import { useToast } from "./ToastProvider";
@@ -27,6 +30,7 @@ import { VoxelButton } from "./VoxelButton";
 interface ContainerDrawerProps {
   container: ContainerItem | null;
   lanIp: string;
+  onEditService: (c: ContainerItem) => void;
   onClose: () => void;
   onRefresh: () => void;
 }
@@ -37,10 +41,18 @@ type LogLevelFilter = "all" | "error" | "warn";
 interface LogFrame {
   line: string;
   level: "info" | "warn" | "error";
+  ts?: string;
 }
 
-export function ContainerDrawer({ container, lanIp, onClose, onRefresh }: ContainerDrawerProps) {
+export function ContainerDrawer({
+  container,
+  lanIp,
+  onEditService,
+  onClose,
+  onRefresh,
+}: ContainerDrawerProps) {
   const { pushToast } = useToast();
+  const { t } = useI18n();
   const [tab, setTab] = useState<DrawerTab>(() => {
     const fromUrl = getRouteQueryParam("drawerTab");
     if (fromUrl === "logs" || fromUrl === "controls" || fromUrl === "env") {
@@ -51,7 +63,8 @@ export function ContainerDrawer({ container, lanIp, onClose, onRefresh }: Contai
   const [levelFilter, setLevelFilter] = useState<LogLevelFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [paused, setPaused] = useState(false);
-  const [logs, setLogs] = useState<LogFrame[]>([]);
+  const [logs, setLogs] = useState<Array<{ line: string; level: "info" | "warn" | "error"; ts: string }>>([]);
+  const [lastLogTs, setLastLogTs] = useState<string | null>(null);
   const [streamError, setStreamError] = useState<string | null>(null);
   const [inspectData, setInspectData] = useState<ContainerInspect | null>(null);
   const [inspectLoading, setInspectLoading] = useState(false);
@@ -105,8 +118,10 @@ export function ContainerDrawer({ container, lanIp, onClose, onRefresh }: Contai
   }, [containerName, pushToast]);
 
   const handleLogFrame = useCallback((frame: LogFrame) => {
+    const compactTs = formatCompactTime(frame.ts);
+    setLastLogTs(compactTs);
     setLogs((prev) => {
-      const next = [...prev, frame];
+      const next = [...prev, { line: frame.line, level: frame.level, ts: compactTs }];
       return next.length > 600 ? next.slice(-600) : next;
     });
   }, []);
@@ -146,6 +161,8 @@ export function ContainerDrawer({ container, lanIp, onClose, onRefresh }: Contai
 
   if (!container) return null;
 
+  const hostLanIp = resolveHostLanIp(lanIp);
+
   const handleAction = async (action: "start" | "stop" | "restart") => {
     setBusyAction(action);
     try {
@@ -177,9 +194,9 @@ export function ContainerDrawer({ container, lanIp, onClose, onRefresh }: Contai
     const errorLines = logs
       .filter((l) => l.level === "error" || l.level === "warn")
       .slice(-30)
-      .map((l) => l.line)
+      .map((l) => `[${l.ts}] ${l.line}`)
       .join("\n");
-    const text = errorLines || logs.slice(-20).map((l) => l.line).join("\n");
+    const text = errorLines || logs.slice(-20).map((l) => `[${l.ts}] ${l.line}`).join("\n");
     if (!text) {
       pushToast("info", "No log lines available to copy");
       return;
@@ -231,22 +248,22 @@ export function ContainerDrawer({ container, lanIp, onClose, onRefresh }: Contai
         <div className="px-5 pt-3 border-b border-border-voxel flex items-center gap-2 bg-surface overflow-x-auto whitespace-nowrap">
           {(
             [
-              { id: "logs", label: "Live Logs" },
-              { id: "controls", label: "Controls & Git Sync" },
-              { id: "env", label: "Env & Ports" },
+              { id: "logs", label: t("drawer.liveLogs") },
+              { id: "controls", label: t("drawer.controlsGit") },
+              { id: "env", label: t("drawer.envPorts") },
             ] as const
-          ).map((t) => (
+          ).map((tabItem) => (
             <button
-              key={t.id}
+              key={tabItem.id}
               type="button"
-              onClick={() => handleSelectTab(t.id)}
+              onClick={() => handleSelectTab(tabItem.id)}
               className={`px-3.5 py-2 text-sm font-bold border-b-2 transition-colors shrink-0 ${
-                tab === t.id
+                tab === tabItem.id
                   ? "border-voxel-green text-voxel-green-deep"
                   : "border-transparent text-ink-secondary hover:text-ink"
               }`}
             >
-              {t.label}
+              {tabItem.label}
             </button>
           ))}
         </div>
@@ -281,7 +298,7 @@ export function ContainerDrawer({ container, lanIp, onClose, onRefresh }: Contai
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Filter log lines..."
+                    placeholder={t("drawer.filterLogLines")}
                     className="voxel-input pl-8 py-1 text-xs font-metric"
                   />
                 </div>
@@ -292,12 +309,12 @@ export function ContainerDrawer({ container, lanIp, onClose, onRefresh }: Contai
                   onClick={() => setPaused((p) => !p)}
                 >
                   {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-                  {paused ? "Resume" : "Pause"}
+                  {paused ? t("drawer.resume") : t("drawer.pause")}
                 </VoxelButton>
 
                 <VoxelButton size="sm" variant="secondary" onClick={handleCopyErrors}>
                   <Copy className="w-3.5 h-3.5" />
-                  Copy Error
+                  {t("drawer.copyError")}
                 </VoxelButton>
               </div>
 
@@ -305,12 +322,14 @@ export function ContainerDrawer({ container, lanIp, onClose, onRefresh }: Contai
                 <span className="inline-flex items-center gap-1.5 font-metric">
                   <Terminal className="w-3.5 h-3.5" />
                   {paused
-                    ? "Stream paused"
+                    ? t("drawer.streamPaused")
                     : connected
-                      ? "Live SSE connected"
-                      : "Connecting to Docker stream..."}
+                      ? `${t("drawer.sseConnected")}${lastLogTs ? ` · ${lastLogTs}` : ""}`
+                      : t("drawer.connectingStream")}
                 </span>
-                <span className="font-metric">{filteredLogs.length} lines</span>
+                <span className="font-metric">
+                  {t("drawer.linesCount", { count: filteredLogs.length })}
+                </span>
               </div>
 
               {streamError && (
@@ -319,17 +338,15 @@ export function ContainerDrawer({ container, lanIp, onClose, onRefresh }: Contai
                 </div>
               )}
 
-              {/* Log Console */}
+              {/* Log Console with compact HH:MM:SS timestamps */}
               <div className="voxel-console flex-1 min-h-[340px] max-h-[60vh] overflow-auto p-3 text-xs leading-relaxed space-y-1">
                 {filteredLogs.length === 0 ? (
-                  <div className="text-[#C9BDAA] py-6 text-center">
-                    No matching log lines streamed yet.
-                  </div>
+                  <div className="text-[#C9BDAA] py-6 text-center">{t("drawer.noLogsYet")}</div>
                 ) : (
                   filteredLogs.map((entry, idx) => (
                     <div
                       key={idx}
-                      className={`whitespace-pre-wrap break-all ${
+                      className={`flex items-start gap-2.5 ${
                         entry.level === "error"
                           ? "text-[#FF957D]"
                           : entry.level === "warn"
@@ -337,7 +354,8 @@ export function ContainerDrawer({ container, lanIp, onClose, onRefresh }: Contai
                             : "text-[#F4EFE6]"
                       }`}
                     >
-                      {entry.line}
+                      <span className="text-[#A89A87] shrink-0 select-none">{entry.ts}</span>
+                      <span className="whitespace-pre-wrap break-all flex-1">{entry.line}</span>
                     </div>
                   ))
                 )}
@@ -349,10 +367,8 @@ export function ContainerDrawer({ container, lanIp, onClose, onRefresh }: Contai
           {tab === "controls" && (
             <div className="space-y-5">
               <div className="voxel-card-flat p-4 space-y-3">
-                <h3 className="text-sm font-bold text-ink">Container Lifecycle</h3>
-                <p className="text-xs text-ink-secondary">
-                  Actions execute through docker-socket-proxy and are logged in the audit trail.
-                </p>
+                <h3 className="text-sm font-bold text-ink">{t("drawer.lifecycleTitle")}</h3>
+                <p className="text-xs text-ink-secondary">{t("drawer.lifecycleDesc")}</p>
                 <div className="flex flex-wrap gap-2">
                   <VoxelButton
                     size="sm"
@@ -361,7 +377,7 @@ export function ContainerDrawer({ container, lanIp, onClose, onRefresh }: Contai
                     onClick={() => handleAction("start")}
                   >
                     <Play className="w-3.5 h-3.5" />
-                    Start
+                    {t("drawer.start")}
                   </VoxelButton>
                   <VoxelButton
                     size="sm"
@@ -370,7 +386,7 @@ export function ContainerDrawer({ container, lanIp, onClose, onRefresh }: Contai
                     onClick={() => handleAction("restart")}
                   >
                     <RotateCw className="w-3.5 h-3.5" />
-                    Restart
+                    {t("drawer.restart")}
                   </VoxelButton>
                   <VoxelButton
                     size="sm"
@@ -379,20 +395,54 @@ export function ContainerDrawer({ container, lanIp, onClose, onRefresh }: Contai
                     onClick={() => handleAction("stop")}
                   >
                     <Square className="w-3.5 h-3.5" />
-                    Stop
+                    {t("drawer.stop")}
                   </VoxelButton>
                 </div>
+              </div>
+
+              <div className="voxel-card-flat p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-ink inline-flex items-center gap-1.5">
+                    <Globe className="w-4 h-4 text-voxel-green shrink-0" />
+                    {t("drawer.serviceConfigTitle")}
+                  </h3>
+                  <VoxelButton
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => onEditService(container)}
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    {t("drawer.serviceConfigEdit")}
+                  </VoxelButton>
+                </div>
+                <p className="text-xs text-ink-secondary">{t("drawer.serviceConfigDesc")}</p>
+                {container.custom_url ? (
+                  <a
+                    href={container.custom_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-control bg-voxel-green-tint text-voxel-green-deep border border-[#B8E8CB] font-metric text-xs font-bold hover:brightness-95 max-w-full"
+                  >
+                    <Globe className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{formatUrlLabel(container.custom_url)}</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                  </a>
+                ) : (
+                  <p className="text-xs font-metric text-ink-secondary">
+                    {t("drawer.serviceConfigUnset", { host: hostLanIp })}
+                  </p>
+                )}
               </div>
 
               <div className="voxel-card-flat p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-sm font-bold text-ink inline-flex items-center gap-1.5">
                     <GitBranch className="w-4 h-4 text-cube-blue" />
-                    GitHub Sync Status
+                    {t("drawer.githubSyncTitle")}
                   </h3>
                   {container.github_sync && container.github_sync.behind_count > 0 && (
                     <VoxelBadge tone="amber" mono>
-                      Behind {container.github_sync.behind_count} commits
+                      {t("services.behindCommits", { count: container.github_sync.behind_count })}
                     </VoxelBadge>
                   )}
                 </div>
@@ -401,21 +451,25 @@ export function ContainerDrawer({ container, lanIp, onClose, onRefresh }: Contai
                   <div className="space-y-3 text-xs">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-metric bg-surface-muted/60 p-3 rounded-control border border-border-voxel">
                       <div className="min-w-0">
-                        <span className="text-ink-secondary block">Repository</span>
-                        <span className="font-bold text-ink break-all">{container.github_sync.full_name}</span>
+                        <span className="text-ink-secondary block">{t("drawer.repository")}</span>
+                        <span className="font-bold text-ink break-all">
+                          {container.github_sync.full_name}
+                        </span>
                       </div>
                       <div className="min-w-0">
-                        <span className="text-ink-secondary block">Branch</span>
-                        <span className="font-bold text-ink break-all">{container.github_sync.branch}</span>
+                        <span className="text-ink-secondary block">{t("drawer.branch")}</span>
+                        <span className="font-bold text-ink break-all">
+                          {container.github_sync.branch}
+                        </span>
                       </div>
                       <div className="min-w-0">
-                        <span className="text-ink-secondary block">Local SHA</span>
+                        <span className="text-ink-secondary block">{t("drawer.localSha")}</span>
                         <span className="text-ink break-all">
                           {container.github_sync.last_local_sha?.slice(0, 8) ?? "n/a"}
                         </span>
                       </div>
                       <div className="min-w-0">
-                        <span className="text-ink-secondary block">Remote SHA</span>
+                        <span className="text-ink-secondary block">{t("drawer.remoteSha")}</span>
                         <span className="text-ink break-all">
                           {container.github_sync.last_remote_sha?.slice(0, 8) ?? "n/a"}
                         </span>
@@ -423,7 +477,8 @@ export function ContainerDrawer({ container, lanIp, onClose, onRefresh }: Contai
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-ink-secondary">
-                        Synced: {formatJakartaTime(container.github_sync.last_synced_at)}
+                        {t("drawer.synced")}:{" "}
+                        {formatJakartaTime(container.github_sync.last_synced_at, t("common.never"))}
                       </span>
                       <VoxelButton
                         size="sm"
@@ -432,14 +487,13 @@ export function ContainerDrawer({ container, lanIp, onClose, onRefresh }: Contai
                         onClick={handlePullRebuild}
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
-                        Pull &amp; Rebuild
+                        {t("overview.pullRebuild")}
                       </VoxelButton>
                     </div>
                   </div>
                 ) : (
                   <p className="text-xs text-ink-secondary">
-                    No GitHub repository linked yet. Link this container in Automations &rarr;
-                    GitHub Repos or add label{" "}
+                    {t("drawer.noRepoLinked")}{" "}
                     <code className="font-metric px-1 py-0.5 bg-surface-muted rounded">
                       panel.github_repo=owner/repo
                     </code>
@@ -450,22 +504,24 @@ export function ContainerDrawer({ container, lanIp, onClose, onRefresh }: Contai
 
               {inspectData && (
                 <div className="voxel-card-flat p-4 space-y-2 text-xs">
-                  <h3 className="text-sm font-bold text-ink">Runtime Metadata</h3>
+                  <h3 className="text-sm font-bold text-ink">{t("drawer.runtimeMeta")}</h3>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-metric">
                     <div className="min-w-0">
-                      <span className="text-ink-secondary block">Restart Policy</span>
+                      <span className="text-ink-secondary block">{t("drawer.restartPolicy")}</span>
                       <span className="break-all">{inspectData.restart_policy}</span>
                     </div>
                     <div className="min-w-0">
-                      <span className="text-ink-secondary block">Network Mode</span>
+                      <span className="text-ink-secondary block">{t("drawer.networkMode")}</span>
                       <span className="break-all">{inspectData.network_mode ?? "default"}</span>
                     </div>
                     <div className="min-w-0">
-                      <span className="text-ink-secondary block">Started</span>
-                      <span className="break-all">{formatJakartaTime(inspectData.started_at)}</span>
+                      <span className="text-ink-secondary block">{t("drawer.started")}</span>
+                      <span className="break-all">
+                        {formatJakartaTime(inspectData.started_at, t("common.never"))}
+                      </span>
                     </div>
                     <div className="min-w-0">
-                      <span className="text-ink-secondary block">Exit Code</span>
+                      <span className="text-ink-secondary block">{t("drawer.exitCode")}</span>
                       <span>{inspectData.exit_code ?? 0}</span>
                     </div>
                   </div>
@@ -476,25 +532,58 @@ export function ContainerDrawer({ container, lanIp, onClose, onRefresh }: Contai
 
           {tab === "env" && (
             <div className="space-y-5">
+              {/* Custom Website URL */}
+              {container.custom_url && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-ink">{t("drawer.customWebsite")}</h3>
+                    <VoxelButton
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => onEditService(container)}
+                    >
+                      <Edit3 className="w-3 h-3" />
+                      {t("common.edit")}
+                    </VoxelButton>
+                  </div>
+                  <a
+                    href={container.custom_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-control bg-voxel-green-tint text-voxel-green-deep border border-[#B8E8CB] font-metric text-xs font-bold hover:brightness-95 max-w-full"
+                  >
+                    <Globe className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{container.custom_url}</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                  </a>
+                </div>
+              )}
+
               {/* Ports */}
               <div className="space-y-2">
-                <h3 className="text-sm font-bold text-ink">Exposed Ports</h3>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-ink">{t("drawer.exposedPorts")}</h3>
+                  <VoxelBadge tone="neutral" mono>
+                    {hostLanIp}
+                  </VoxelBadge>
+                </div>
                 {container.ports.length === 0 ? (
-                  <p className="text-xs text-ink-secondary">No published ports on this container.</p>
+                  <p className="text-xs text-ink-secondary">{t("drawer.noPublishedPorts")}</p>
                 ) : (
                   <div className="flex flex-wrap gap-2">
                     {container.ports.map((p, idx) => {
-                      const href = resolvePortUrl(p.host_port, lanIp, p.url);
+                      const href = resolvePortUrl(p.host_port, hostLanIp, p.url);
                       return href ? (
                         <a
                           key={idx}
                           href={href}
                           target="_blank"
                           rel="noreferrer"
+                          title={href}
                           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-control bg-cube-blue-tint text-[#255FC4] border border-[#BFD6FB] font-metric text-xs font-semibold hover:brightness-95"
                         >
                           <span>
-                            :{p.host_port} &rarr; {p.container_port}/{p.protocol}
+                            {hostLanIp}:{p.host_port} &rarr; {p.container_port}/{p.protocol}
                           </span>
                           <ExternalLink className="w-3 h-3" />
                         </a>
@@ -511,10 +600,10 @@ export function ContainerDrawer({ container, lanIp, onClose, onRefresh }: Contai
               {/* Masked Env Vars */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-ink">Environment Variables</h3>
+                  <h3 className="text-sm font-bold text-ink">{t("drawer.envVars")}</h3>
                   <VoxelBadge tone="amber">
                     <Lock className="w-3 h-3" />
-                    Secrets Masked
+                    {t("drawer.secretsMasked")}
                   </VoxelBadge>
                 </div>
 
@@ -543,9 +632,7 @@ export function ContainerDrawer({ container, lanIp, onClose, onRefresh }: Contai
                     ))}
                   </div>
                 ) : (
-                  <p className="text-xs text-ink-secondary">
-                    Environment details unavailable for this container.
-                  </p>
+                  <p className="text-xs text-ink-secondary">{t("drawer.envUnavailable")}</p>
                 )}
               </div>
             </div>

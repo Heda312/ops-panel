@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -11,7 +12,7 @@ from pathlib import Path
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import ensure_deploy_log_dir, get_settings
@@ -26,6 +27,13 @@ from app.services.task_engine import task_engine
 
 scheduler = AsyncIOScheduler(timezone="UTC")
 BOOT_ID = secrets.token_hex(8)
+ENTRY_SCRIPT_PATTERN = re.compile(r'<script[^>]+src="(/assets/[^"]+\.js)"')
+NO_CACHE_HEADERS = {
+    "Cache-Control": "no-cache, no-store, must-revalidate",
+    "Pragma": "no-cache",
+    "Expires": "0",
+}
+NO_CACHE_STATIC_NAMES = {"index.html", "sw.js", "registerSW.js", "manifest.webmanifest"}
 
 
 def _compute_build_id(static_dir: str) -> str:
@@ -38,6 +46,20 @@ def _compute_build_id(static_dir: str) -> str:
         except OSError:
             pass
     return "dev"
+
+
+def _extract_entry_script(static_dir: str) -> str | None:
+    """Extract the hashed entry JS bundle path from dist/index.html for stale-SW detection."""
+    index_file = Path(static_dir) / "index.html"
+    if index_file.is_file():
+        try:
+            html = index_file.read_text(encoding="utf-8", errors="ignore")
+            match = ENTRY_SCRIPT_PATTERN.search(html)
+            if match:
+                return match.group(1)
+        except OSError:
+            pass
+    return None
 
 
 @asynccontextmanager
@@ -114,6 +136,7 @@ def create_app() -> FastAPI:
 
     effective_lan_ip = resolve_effective_lan_ip()
     build_id = _compute_build_id(settings.static_dir)
+    entry_script = _extract_entry_script(settings.static_dir)
 
     app.add_middleware(
         CORSMiddleware,
@@ -135,13 +158,17 @@ def create_app() -> FastAPI:
     )
 
     @app.get("/api/health", tags=["health"])
-    async def healthcheck() -> dict[str, str]:
-        return {
-            "status": "ok",
-            "service": "ops-panel",
-            "boot_id": BOOT_ID,
-            "build_id": build_id,
-        }
+    async def healthcheck() -> JSONResponse:
+        return JSONResponse(
+            content={
+                "status": "ok",
+                "service": "ops-panel",
+                "boot_id": BOOT_ID,
+                "build_id": build_id,
+                "entry_script": entry_script,
+            },
+            headers=NO_CACHE_HEADERS,
+        )
 
     # Web UI & Webhook routers
     app.include_router(auth.router)
@@ -167,8 +194,10 @@ def create_app() -> FastAPI:
                 raise HTTPException(status_code=404, detail="API route not found")
             candidate = static_path / full_path
             if full_path and candidate.is_file():
+                if candidate.name in NO_CACHE_STATIC_NAMES or candidate.name.startswith("workbox-"):
+                    return FileResponse(str(candidate), headers=NO_CACHE_HEADERS)
                 return FileResponse(str(candidate))
-            return FileResponse(str(static_path / "index.html"))
+            return FileResponse(str(static_path / "index.html"), headers=NO_CACHE_HEADERS)
 
     return app
 

@@ -14,6 +14,7 @@ import type {
   MonitorItem,
   OverviewResponse,
   PortMapResponse,
+  ServiceConfigResponse,
   TaskItem,
   TaskRunItem,
   User,
@@ -84,6 +85,23 @@ export const api = {
     request<{ name: string; action: string; status: string; run_id: number }>(
       `/api/containers/${encodeURIComponent(name)}/${action}`,
       { method: "POST" },
+    ),
+  updateContainerConfig: (
+    name: string,
+    payload: {
+      custom_url: string | null;
+      display_name: string | null;
+      group_name: string | null;
+    },
+  ) =>
+    request<ServiceConfigResponse>(`/api/containers/${encodeURIComponent(name)}/config`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  resetContainerConfig: (name: string) =>
+    request<{ ok: boolean; container_name: string }>(
+      `/api/containers/${encodeURIComponent(name)}/config`,
+      { method: "DELETE" },
     ),
 
   // Monitors

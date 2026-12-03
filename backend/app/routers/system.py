@@ -20,11 +20,12 @@ from app.models.tables import (
     GitHubRepo,
     Monitor,
     MonitorStatus,
+    ServiceConfig,
     TaskRun,
     User,
 )
 from app.security.auth import get_current_user
-from app.services.docker_client import docker_service
+from app.services.docker_client import apply_service_overrides, docker_service
 from app.services.host_metrics import host_metrics_collector, resolve_effective_lan_ip
 from app.services.port_scanner import get_auto_port_map
 
@@ -57,15 +58,20 @@ async def stream_metrics(
             except asyncio.CancelledError:
                 break
 
-    return EventSourceResponse(event_generator(), ping=15)
+    return EventSourceResponse(
+        event_generator(),
+        ping=15,
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/ports")
 async def get_ports(
     _user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     """Return sorted Auto Port Map combining Docker ports and host listening sockets."""
-    return await get_auto_port_map()
+    return await get_auto_port_map(session=session)
 
 
 @router.get("/overview")
@@ -80,6 +86,7 @@ async def get_overview_summary(
         docker_service.list_containers(include_ignored=False),
     )
 
+    service_configs = list((await session.exec(select(ServiceConfig))).all())
     monitors = list((await session.exec(select(Monitor))).all())
     repos = list((await session.exec(select(GitHubRepo))).all())
     pending_approvals = list(
@@ -99,7 +106,7 @@ async def get_overview_summary(
         ).all()
     )
 
-    containers = docker_info.get("containers", [])
+    containers = apply_service_overrides(docker_info.get("containers", []), service_configs)
     running_count = sum(1 for c in containers if c.get("status") == "running")
     container_issues = [
         c

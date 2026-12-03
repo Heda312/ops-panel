@@ -284,3 +284,19 @@ class AgentTaskRunRequest(BaseModel):
 
 class AgentContainerActionRequest(BaseModel):
     reason: str = Field(default="", max_length=500)
+
+
+# --- Service Config Overrides ---
+class ServiceConfigUpdate(BaseModel):
+    custom_url: str | None = Field(default=None, max_length=512)
+    display_name: str | None = Field(default=None, max_length=120)
+    group_name: str | None = Field(default=None, max_length=80)
+
+
+class ServiceConfigPublic(BaseModel):
+    container_name: str
+    custom_url: str | None = None
+    display_name: str | None = None
+    group_name: str | None = None
+    has_override: bool = False
+    updated_at: datetime | None = None

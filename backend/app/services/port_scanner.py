@@ -6,8 +6,12 @@ import asyncio
 from typing import Any
 
 import psutil
+from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.services.docker_client import docker_service
+from app.database import get_session_factory
+from app.models.tables import ServiceConfig
+from app.services.docker_client import apply_service_overrides, docker_service
 from app.services.host_metrics import resolve_effective_lan_ip
 
 
@@ -51,15 +55,26 @@ def _scan_host_sockets_sync() -> list[dict[str, Any]]:
     return entries
 
 
-async def get_auto_port_map() -> dict[str, Any]:
+async def _load_service_configs(session: AsyncSession | None) -> list[ServiceConfig]:
+    """Load persisted ServiceConfig overrides using an active or short-lived SQLite session."""
+    if session is not None:
+        return list((await session.exec(select(ServiceConfig))).all())
+    factory = get_session_factory()
+    async with factory() as temp_session:
+        return list((await temp_session.exec(select(ServiceConfig))).all())
+
+
+async def get_auto_port_map(session: AsyncSession | None = None) -> dict[str, Any]:
     """Merge Docker published ports and host listening sockets into a sorted port map."""
     lan_ip = resolve_effective_lan_ip()
 
-    docker_result, host_sockets = await asyncio.gather(
+    docker_result, host_sockets, service_configs = await asyncio.gather(
         docker_service.list_containers(include_ignored=True),
         asyncio.to_thread(_scan_host_sockets_sync),
+        _load_service_configs(session),
     )
 
+    containers = apply_service_overrides(docker_result.get("containers", []), service_configs)
     merged: dict[tuple[int, str], dict[str, Any]] = {}
 
     for sock in host_sockets:
@@ -68,9 +83,10 @@ async def get_auto_port_map() -> dict[str, Any]:
             merged[key] = {
                 **sock,
                 "url": f"http://{lan_ip}:{sock['port']}" if sock["protocol"] == "tcp" else None,
+                "custom_url": None,
             }
 
-    for container in docker_result.get("containers", []):
+    for container in containers:
         if container.get("status") != "running":
             continue
         for p in container.get("ports", []):
@@ -90,6 +106,7 @@ async def get_auto_port_map() -> dict[str, Any]:
                 "group": container.get("group") or "Docker",
                 "pid": None,
                 "url": f"http://{lan_ip}:{host_port}" if proto == "tcp" else None,
+                "custom_url": container.get("custom_url"),
             }
 
     sorted_ports = sorted(merged.values(), key=lambda item: (item["port"], item["protocol"]))

@@ -250,3 +250,16 @@ class ApprovalRequest(SQLModel, table=True):
     status: ApprovalStatus = Field(default=ApprovalStatus.pending)
     created_at: datetime = Field(default_factory=utcnow)
     resolved_at: datetime | None = Field(default=None)
+
+
+class ServiceConfig(SQLModel, table=True):
+    """Per-container UI overrides for custom website domain URL, display name, and group."""
+
+    __tablename__ = "service_configs"
+
+    id: int | None = Field(default=None, primary_key=True)
+    container_name: str = Field(index=True, unique=True, max_length=128)
+    custom_url: str | None = Field(default=None, max_length=512)
+    display_name: str | None = Field(default=None, max_length=120)
+    group_name: str | None = Field(default=None, max_length=80)
+    updated_at: datetime = Field(default_factory=utcnow)

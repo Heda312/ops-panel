@@ -10,15 +10,23 @@ import {
   Cpu,
   ExternalLink,
   GitBranch,
+  Globe,
   Radio,
   RefreshCw,
   ShieldAlert,
   Thermometer,
 } from "lucide-react";
 import { api } from "../lib/api";
-import { resolveAccessHost, resolvePortUrl } from "../lib/host";
+import { formatUrlLabel, resolveHostLanIp, resolvePortUrl } from "../lib/host";
+import { useI18n } from "../lib/i18n";
 import { useSSE } from "../lib/sse";
-import { formatBytes, formatJakartaTime, formatRate, formatUptime } from "../lib/time";
+import {
+  formatBytes,
+  formatCompactTime,
+  formatJakartaTime,
+  formatRate,
+  formatUptime,
+} from "../lib/time";
 import type { ContainerItem, HostMetrics, OverviewResponse } from "../lib/types";
 import type { NavTab } from "../components/AppShell";
 import { EmptyState } from "../components/EmptyState";
@@ -48,6 +56,7 @@ export function Overview({
   refreshSignal,
 }: OverviewProps) {
   const { pushToast } = useToast();
+  const { t } = useI18n();
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [liveMetrics, setLiveMetrics] = useState<HostMetrics | null>(null);
   const [loading, setLoading] = useState(true);
@@ -140,7 +149,7 @@ export function Overview({
 
   const metrics = liveMetrics ?? overview?.metrics;
   const effectiveLanIp = metrics?.lan_ip ?? overview?.lan_ip ?? "";
-  const accessHost = resolveAccessHost(effectiveLanIp);
+  const hostLanIp = resolveHostLanIp(effectiveLanIp);
   const incidentCount =
     (overview?.containers.issues.length ?? 0) + (overview?.monitors.down ?? 0);
   const allHealthy = incidentCount === 0;
@@ -163,18 +172,20 @@ export function Overview({
           )}
           <div className="text-sm font-bold min-w-0 break-words">
             {allHealthy
-              ? "All systems nominal on Linux host"
-              : `${incidentCount} active incident${incidentCount > 1 ? "s" : ""} detected across containers or LAN monitors`}
+              ? t("overview.allNominal")
+              : t("overview.activeIncidents", { count: incidentCount })}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs font-metric shrink-0">
           <VoxelBadge tone={sseConnected ? "green" : "amber"} mono>
             <Radio className="w-3 h-3" />
-            {sseConnected ? "SSE Live 2s" : "Reconnecting"}
+            {sseConnected
+              ? `${t("overview.sseLive")} · ${formatCompactTime(metrics?.timestamp)}`
+              : t("overview.reconnecting")}
           </VoxelBadge>
           <VoxelButton size="sm" variant="secondary" onClick={() => void loadOverview()}>
             <RefreshCw className="w-3.5 h-3.5" />
-            Refresh
+            {t("common.refresh")}
           </VoxelButton>
         </div>
       </div>
@@ -193,7 +204,7 @@ export function Overview({
                       {metrics?.hostname ?? "Linux Host"}
                     </h1>
                     <VoxelBadge tone="blue" mono>
-                      {effectiveLanIp || accessHost}
+                      {hostLanIp}
                     </VoxelBadge>
                     {metrics?.device_model && (
                       <VoxelBadge tone="neutral">{metrics.device_model}</VoxelBadge>
@@ -208,17 +219,17 @@ export function Overview({
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 mt-2 text-xs font-metric text-ink-secondary">
                     <span className="inline-flex items-center gap-1 whitespace-nowrap">
                       <Clock className="w-3.5 h-3.5 text-voxel-green shrink-0" />
-                      Up {formatUptime(metrics?.uptime_sec ?? 0)}
+                      {t("overview.up")} {formatUptime(metrics?.uptime_sec ?? 0)}
                     </span>
                     <span className="inline-flex items-center gap-1 whitespace-nowrap">
                       <Cpu className="w-3.5 h-3.5 text-cube-blue shrink-0" />
-                      Load {(metrics?.load_avg ?? [0, 0, 0]).join(" / ")}
+                      {t("overview.load")} {(metrics?.load_avg ?? [0, 0, 0]).join(" / ")}
                     </span>
                     <span className="inline-flex items-center gap-1 whitespace-nowrap">
                       <Thermometer className="w-3.5 h-3.5 text-sunny-amber shrink-0" />
                       {metrics?.temp_c !== null && metrics?.temp_c !== undefined
                         ? `${metrics.temp_c.toFixed(1)} °C`
-                        : "Temp N/A"}
+                        : t("overview.tempNa")}
                     </span>
                   </div>
                 </div>
@@ -248,19 +259,19 @@ export function Overview({
             {/* Segmented Voxel Progress Bars */}
             <div className="space-y-4 pt-1">
               <VoxelBar
-                label="CPU Usage"
+                label={t("overview.cpuUsage")}
                 valuePct={metrics?.cpu_pct ?? 0}
-                sublabel={`${metrics?.cpu_count ?? 1} cores`}
+                sublabel={t("overview.cores", { count: metrics?.cpu_count ?? 1 })}
               />
               <VoxelBar
-                label="Memory (RAM)"
+                label={t("overview.ram")}
                 valuePct={metrics?.ram_pct ?? 0}
                 sublabel={`${formatBytes(metrics?.ram_used_bytes ?? 0)} / ${formatBytes(
                   metrics?.ram_total_bytes ?? 0,
                 )}`}
               />
               <VoxelBar
-                label="Root Disk"
+                label={t("overview.rootDisk")}
                 valuePct={metrics?.disk_pct ?? 0}
                 sublabel={`${formatBytes(metrics?.disk_used_bytes ?? 0)} / ${formatBytes(
                   metrics?.disk_total_bytes ?? 0,
@@ -273,7 +284,9 @@ export function Overview({
             {/* Per-core miniature tiles when multiple cores exist */}
             {metrics && metrics.cpu_per_core.length > 0 && (
               <div className="pt-2 border-t border-border-voxel">
-                <div className="text-xs font-bold text-ink-secondary mb-2">Per-Core Load</div>
+                <div className="text-xs font-bold text-ink-secondary mb-2">
+                  {t("overview.perCoreLoad")}
+                </div>
                 <div className="flex flex-wrap gap-1.5">
                   {metrics.cpu_per_core.map((pct, idx) => (
                     <div
@@ -293,23 +306,30 @@ export function Overview({
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2 flex-wrap min-w-0">
                 <Box className="w-5 h-5 text-cube-blue shrink-0" />
-                <h2 className="text-base font-extrabold text-ink">Active Services</h2>
+                <h2 className="text-base font-extrabold text-ink">
+                  {t("overview.activeServices")}
+                </h2>
                 <VoxelBadge tone="green" mono>
-                  {overview?.containers.running ?? 0}/{overview?.containers.total ?? 0} running
+                  {t("overview.runningCount", {
+                    running: overview?.containers.running ?? 0,
+                    total: overview?.containers.total ?? 0,
+                  })}
                 </VoxelBadge>
                 <VoxelBadge tone={overview?.monitors.down ? "coral" : "blue"} mono>
-                  {overview?.monitors.up ?? 0}/{overview?.monitors.total ?? 0} monitors up
+                  {t("overview.monitorsUp", {
+                    up: overview?.monitors.up ?? 0,
+                    total: overview?.monitors.total ?? 0,
+                  })}
                 </VoxelBadge>
               </div>
               <VoxelButton size="sm" variant="secondary" onClick={() => onNavigate("services")}>
-                View All Services
+                {t("overview.viewAllServices")}
               </VoxelButton>
             </div>
 
             {!overview?.docker_available && (
               <div className="p-3.5 rounded-control bg-sunny-amber-tint border border-[#F5D49B] text-xs font-semibold text-[#8A5605] break-words [overflow-wrap:anywhere]">
-                Docker socket proxy is currently unreachable. Host metrics and LAN monitors remain
-                active.
+                {t("overview.dockerOffline")}
               </div>
             )}
 
@@ -317,9 +337,11 @@ export function Overview({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {overview.containers.items.map((c) => {
                   const firstPort = c.ports.find((p) => p.host_port || p.url);
-                  const firstUrl = firstPort
+                  const firstPortUrl = firstPort
                     ? resolvePortUrl(firstPort.host_port, effectiveLanIp, firstPort.url)
                     : null;
+                  const primaryUrl = c.custom_url || firstPortUrl;
+                  const hasCustomDomain = Boolean(c.custom_url);
                   const isRunning = c.status === "running";
                   return (
                     <div
@@ -352,18 +374,22 @@ export function Overview({
                         <div className="flex items-center gap-1.5 flex-wrap min-w-0 max-w-full">
                           {c.github_sync && c.github_sync.behind_count > 0 && (
                             <VoxelBadge tone="amber" mono>
-                              Behind {c.github_sync.behind_count}
+                              {t("overview.behindShort", { count: c.github_sync.behind_count })}
                             </VoxelBadge>
                           )}
-                          {firstUrl && (
+                          {primaryUrl && (
                             <a
-                              href={firstUrl}
+                              href={primaryUrl}
                               target="_blank"
                               rel="noreferrer"
                               onClick={(e) => e.stopPropagation()}
-                              className="inline-flex items-center gap-1 text-[11px] font-metric font-semibold text-cube-blue hover:underline truncate max-w-full"
+                              title={primaryUrl}
+                              className={`inline-flex items-center gap-1 text-[11px] font-metric font-semibold hover:underline truncate max-w-full ${
+                                hasCustomDomain ? "text-voxel-green-deep" : "text-cube-blue"
+                              }`}
                             >
-                              <span className="truncate">{firstUrl.replace("http://", "")}</span>
+                              {hasCustomDomain && <Globe className="w-3 h-3 shrink-0" />}
+                              <span className="truncate">{formatUrlLabel(primaryUrl)}</span>
                               <ExternalLink className="w-3 h-3 shrink-0" />
                             </a>
                           )}
@@ -376,9 +402,9 @@ export function Overview({
             ) : (
               <EmptyState
                 icon={Box}
-                title="No Docker containers discovered"
-                description="Start containers on this Linux host or configure manual LAN monitors to track services."
-                actionLabel="Add LAN Monitor"
+                title={t("overview.noContainersTitle")}
+                description={t("overview.noContainersDesc")}
+                actionLabel={t("overview.addLanMonitor")}
                 onAction={onOpenQuickAdd}
               />
             )}
@@ -392,7 +418,7 @@ export function Overview({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-extrabold text-ink inline-flex items-center gap-1.5">
                 <ShieldAlert className="w-4 h-4 text-sunny-amber shrink-0" />
-                Pending Approvals
+                {t("overview.pendingApprovals")}
               </h2>
               <VoxelBadge
                 tone={(overview?.pending_approvals.length ?? 0) > 0 ? "amber" : "green"}
@@ -414,7 +440,7 @@ export function Overview({
                         {req.action_type}
                       </span>
                       <span className="text-[11px] font-metric text-ink-secondary shrink-0">
-                        by {req.requested_by}
+                        {t("overview.byUser", { user: req.requested_by })}
                       </span>
                     </div>
                     {req.reason && <p className="text-xs text-ink-secondary break-words">{req.reason}</p>}
@@ -424,24 +450,21 @@ export function Overview({
                         variant="primary"
                         onClick={() => void handleResolveApproval(req.id, "approve")}
                       >
-                        Approve
+                        {t("overview.approve")}
                       </VoxelButton>
                       <VoxelButton
                         size="sm"
                         variant="danger"
                         onClick={() => void handleResolveApproval(req.id, "reject")}
                       >
-                        Reject
+                        {t("overview.reject")}
                       </VoxelButton>
                     </div>
                   </div>
                 ))}
               </div>
             ) : (
-              <p className="text-xs text-ink-secondary">
-                No Tier 3 approval requests waiting. Hermes Agent actions requiring consent appear
-                here.
-              </p>
+              <p className="text-xs text-ink-secondary">{t("overview.noApprovals")}</p>
             )}
           </VoxelCard>
 
@@ -450,13 +473,13 @@ export function Overview({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-extrabold text-ink inline-flex items-center gap-1.5">
                 <GitBranch className="w-4 h-4 text-cube-blue shrink-0" />
-                GitHub Sync Status
+                {t("overview.githubSync")}
               </h2>
               <VoxelBadge
                 tone={(overview?.github.behind_count ?? 0) > 0 ? "amber" : "green"}
                 mono
               >
-                {overview?.github.behind_count ?? 0} behind
+                {t("overview.behindCount", { count: overview?.github.behind_count ?? 0 })}
               </VoxelBadge>
             </div>
 
@@ -483,7 +506,7 @@ export function Overview({
                       className="w-full"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
-                      Pull &amp; Rebuild
+                      {t("overview.pullRebuild")}
                     </VoxelButton>
                   </div>
                 ))}
@@ -491,8 +514,8 @@ export function Overview({
             ) : (
               <p className="text-xs text-ink-secondary">
                 {overview && overview.github.total_repos > 0
-                  ? `All ${overview.github.total_repos} tracked repositories are up to date.`
-                  : "No repositories tracked yet. Add one via Quick Add."}
+                  ? t("overview.allReposUpToDate", { count: overview.github.total_repos })
+                  : t("overview.noReposTracked")}
               </p>
             )}
           </VoxelCard>
@@ -502,14 +525,14 @@ export function Overview({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-extrabold text-ink inline-flex items-center gap-1.5">
                 <Bot className="w-4 h-4 text-voxel-green shrink-0" />
-                Recent Activity
+                {t("overview.recentActivity")}
               </h2>
               <button
                 type="button"
                 onClick={() => onNavigate("automations")}
                 className="text-xs font-bold text-cube-blue hover:underline shrink-0"
               >
-                Audit Log
+                {t("overview.auditLog")}
               </button>
             </div>
 
@@ -534,17 +557,14 @@ export function Overview({
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] font-metric text-ink-secondary">
                         <span>{run.triggered_by}</span>
-                        <span>{formatJakartaTime(run.started_at)}</span>
+                        <span>{formatJakartaTime(run.started_at, t("common.never"))}</span>
                       </div>
                     </div>
                   );
                 })}
               </div>
             ) : (
-              <p className="text-xs text-ink-secondary">
-                No execution records yet. Run a container action or dynamic task to populate the
-                audit trail.
-              </p>
+              <p className="text-xs text-ink-secondary">{t("overview.noActivity")}</p>
             )}
           </VoxelCard>
         </div>

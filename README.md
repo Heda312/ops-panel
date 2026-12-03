@@ -6,7 +6,7 @@
 
 ## Key Features
 
-- **Automatic Host & Device Discovery:** Automatically detects the running Linux host's hostname, hardware model, CPU model, OS/kernel, and active LAN IPv4 address (`LAN_IP=auto`). Clickable service/port links automatically adapt to whichever address you use to open the dashboard (LAN IP, Tailscale IP, or custom domain).
+- **Automatic Host & Device Discovery:** Automatically detects the running Linux host's hostname, hardware model, CPU model, OS/kernel, and active LAN IPv4 address (`LAN_IP=auto`). Default container/port links always target the host's LAN IP (`http://<host-lan-ip>:<port>`) even when Ops Panel is opened behind a reverse-proxy domain, and each service can be assigned a **Custom Domain / Website URL** directly from the UI (or via the `panel.url` Docker label).
 - **Live Host Telemetry (SSE):** Streams CPU usage (total and per-core), RAM, root disk, load averages, CPU temperature (via `/host/sys/class/hwmon` and `/host/sys/class/thermal`), network RX/TX rates, and uptime every 2 seconds.
 - **Docker Auto-Discovery & Live Logs:** Connects safely through `tecnativa/docker-socket-proxy` (never mounting the Docker socket directly in the app container). Supports `panel.*` labels, `Start` / `Stop` / `Restart`, masked environment variable inspection, and live SSE container log streaming with `ALL` / `WARN` / `ERROR` filters and search.
 - **Manual LAN Monitors & Auto Port Map:** Monitor HTTP endpoints or TCP ports with custom intervals and downtime notifications, alongside a sorted Auto Port Map combining Docker exposed ports and host listening sockets.
@@ -197,20 +197,21 @@ Every push to the target branch is verified via constant-time HMAC-SHA256 (`X-Hu
 - **Right Column:** Tier 3 Pending Approvals (with instant Approve/Reject), GitHub Sync Status (with 1-click `Pull & Rebuild`), and Recent Activity.
 
 ### 2. Services & Ports (`/services`)
-- **Docker Containers:** Search and filter discovered containers by group (`panel.group` or Compose project), run `Start` / `Restart` / `Stop`, or click any card to open the **Slide-Over Container Drawer** with:
-  - **Live Logs:** Real-time SSE log streaming (`ALL` / `ERROR` / `WARN`), keyword filter, Pause/Resume, and **Copy Error**.
-  - **Controls & Git Sync:** Container lifecycle actions, linked GitHub commit SHA comparison, `Pull & Rebuild`, and runtime metadata.
-  - **Env & Ports:** Direct links to exposed ports and environment variables with sensitive keys (`KEY`, `SECRET`, `TOKEN`, `PASS`, `PWD`, `CREDENTIAL`) automatically masked.
+- **Docker Containers:** Search and filter discovered containers by group (`panel.group` or Compose project), click **Edit** on any container card to configure a **Custom Domain / Website URL** (automatically prepending `https://` for bare domains), custom display name, or custom group persisted in SQLite, run `Start` / `Restart` / `Stop`, or click any card to open the **Slide-Over Container Drawer** with:
+  - **Live Logs:** Real-time SSE log streaming (`ALL` / `ERROR` / `WARN`) with compact `HH:MM:SS` timestamps, keyword filter, Pause/Resume, and **Copy Error**.
+  - **Controls & Git Sync:** Container lifecycle actions, Service Website & Display configuration, linked GitHub commit SHA comparison, `Pull & Rebuild`, and runtime metadata.
+  - **Env & Ports:** Direct Custom Website link (when configured), host LAN IP exposed port links (`http://<lan-ip>:<port>`), and environment variables with sensitive keys (`KEY`, `SECRET`, `TOKEN`, `PASS`, `PWD`, `CREDENTIAL`) automatically masked.
 - **Manual LAN Monitors:** Create, **Edit**, enable/pause, probe on demand, or delete HTTP and TCP monitors with optional Telegram/Discord/Hermes alerts.
-- **Auto Port Map:** Live sorted list of all exposed Docker ports and listening host sockets with 1-click links using your current access host.
+- **Auto Port Map:** Live sorted list of all exposed Docker ports and listening host sockets. Ports belonging to a service with a Custom Domain open the website directly while keeping the local `:port` link pointing to `http://<lan-ip>:<port>` as LAN fallback.
 
 #### Optional Docker Labels
-Attach labels to any container's `docker-compose.yml` to customize how it appears in Ops Panel:
+Attach labels to any container's `docker-compose.yml` to customize how it appears in Ops Panel (UI overrides in SQLite take precedence over labels):
 
 ```yaml
 labels:
   panel.name: "Ollama LLM"
   panel.group: "AI"
+  panel.url: "https://ollama.example.com"
   panel.health_url: "http://127.0.0.1:11434/api/tags"
   panel.github_repo: "owner/repo"
   panel.ignore: "false"

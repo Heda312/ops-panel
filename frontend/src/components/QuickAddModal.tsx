@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { GitBranch, Globe, KeyRound, Workflow, X } from "lucide-react";
 import { api } from "../lib/api";
+import { useI18n } from "../lib/i18n";
 import type {
   ConnectionItem,
   ConnectionProvider,
@@ -46,6 +47,7 @@ export function QuickAddModal({
   onSaved,
 }: QuickAddModalProps) {
   const { pushToast } = useToast();
+  const { t } = useI18n();
   const [kind, setKind] = useState<QuickAddKind>(initialKind);
   const [submitting, setSubmitting] = useState(false);
 
@@ -262,18 +264,18 @@ export function QuickAddModal({
 
   const modalTitle =
     activeKind === "picker"
-      ? "Quick Add"
+      ? t("modal.quickAdd")
       : activeKind === "monitor"
         ? editingMonitor
-          ? `Edit Monitor: ${editingMonitor.name}`
-          : "Add LAN Monitor"
+          ? t("modal.editMonitor", { name: editingMonitor.name })
+          : t("modal.addMonitor")
         : activeKind === "repo"
           ? editingRepo
-            ? `Edit Repo: ${editingRepo.full_name}`
-            : "Add GitHub Repository"
+            ? t("modal.editRepo", { name: editingRepo.full_name })
+            : t("modal.addRepo")
           : editingConnection
-            ? `Edit Connection: ${editingConnection.name}`
-            : "Add Vault Connection";
+            ? t("modal.editConnection", { name: editingConnection.name })
+            : t("modal.addConnection");
 
   return (
     <div
@@ -289,7 +291,7 @@ export function QuickAddModal({
             type="button"
             onClick={handleClose}
             className="p-1.5 rounded-control text-ink-secondary hover:bg-surface-muted shrink-0"
-            aria-label="Close modal"
+            aria-label={t("common.close")}
           >
             <X className="w-5 h-5" />
           </button>
@@ -299,15 +301,15 @@ export function QuickAddModal({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {[
               {
-                title: "LAN Monitor",
-                desc: `HTTP or TCP probe on ${lanIp}`,
+                title: t("modal.pickMonitorTitle"),
+                desc: t("modal.pickMonitorDesc", { host: lanIp }),
                 icon: Globe,
                 tone: "text-voxel-green",
                 onClick: () => setKind("monitor"),
               },
               {
-                title: "Dynamic Task",
-                desc: "Cron, shell, HTTP, or Docker automation",
+                title: t("modal.pickTaskTitle"),
+                desc: t("modal.pickTaskDesc"),
                 icon: Workflow,
                 tone: "text-cube-blue",
                 onClick: () => {
@@ -316,15 +318,15 @@ export function QuickAddModal({
                 },
               },
               {
-                title: "GitHub Repo",
-                desc: "Auto-deploy webhook, sync & Quick Issues",
+                title: t("modal.pickRepoTitle"),
+                desc: t("modal.pickRepoDesc"),
                 icon: GitBranch,
                 tone: "text-sunny-amber",
                 onClick: () => setKind("repo"),
               },
               {
-                title: "Connection",
-                desc: "Encrypted Telegram, Discord, GitHub, Hermes",
+                title: t("modal.pickConnTitle"),
+                desc: t("modal.pickConnDesc"),
                 icon: KeyRound,
                 tone: "text-lava-coral",
                 onClick: () => setKind("connection"),
@@ -351,7 +353,7 @@ export function QuickAddModal({
           <form onSubmit={handleSubmitMonitor} className="space-y-3.5">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
-                <label className="block text-xs font-bold text-ink">Name</label>
+                <label className="block text-xs font-bold text-ink">{t("modal.name")}</label>
                 <input
                   required
                   value={monName}
@@ -361,7 +363,7 @@ export function QuickAddModal({
                 />
               </div>
               <div className="space-y-1">
-                <label className="block text-xs font-bold text-ink">Group</label>
+                <label className="block text-xs font-bold text-ink">{t("modal.group")}</label>
                 <input
                   value={monGroup}
                   onChange={(e) => setMonGroup(e.target.value)}
@@ -372,7 +374,7 @@ export function QuickAddModal({
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="space-y-1">
-                <label className="block text-xs font-bold text-ink">Check Type</label>
+                <label className="block text-xs font-bold text-ink">{t("modal.checkType")}</label>
                 <VoxelSelect
                   value={monType}
                   onChange={(v) => setMonType(v as "http" | "tcp")}
@@ -384,7 +386,7 @@ export function QuickAddModal({
                 />
               </div>
               <div className="sm:col-span-2 space-y-1">
-                <label className="block text-xs font-bold text-ink">Target URL / host:port</label>
+                <label className="block text-xs font-bold text-ink">{t("modal.targetUrl")}</label>
                 <input
                   required
                   value={monTarget}
@@ -399,7 +401,9 @@ export function QuickAddModal({
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
               {monType === "http" && (
                 <div className="space-y-1">
-                  <label className="block text-xs font-bold text-ink">Expected HTTP</label>
+                  <label className="block text-xs font-bold text-ink">
+                    {t("modal.expectedHttp")}
+                  </label>
                   <input
                     type="number"
                     value={monExpected}
@@ -409,7 +413,7 @@ export function QuickAddModal({
                 </div>
               )}
               <div className="space-y-1">
-                <label className="block text-xs font-bold text-ink">Interval (sec)</label>
+                <label className="block text-xs font-bold text-ink">{t("modal.intervalSec")}</label>
                 <input
                   type="number"
                   min={5}
@@ -419,13 +423,13 @@ export function QuickAddModal({
                 />
               </div>
               <div className="space-y-1 col-span-2 sm:col-span-1">
-                <label className="block text-xs font-bold text-ink">Notify Via</label>
+                <label className="block text-xs font-bold text-ink">{t("modal.notifyVia")}</label>
                 <VoxelSelect
                   value={monNotifyId}
                   onChange={setMonNotifyId}
                   className="text-xs"
                   options={[
-                    { value: "", label: "None" },
+                    { value: "", label: t("common.none") },
                     ...connections
                       .filter((c) => c.provider !== "github")
                       .map((c) => ({
@@ -444,14 +448,18 @@ export function QuickAddModal({
                 onChange={(e) => setMonEnabled(e.target.checked)}
                 className="accent-voxel-green"
               />
-              Monitor Enabled
+              {t("modal.monitorEnabled")}
             </label>
             <div className="flex justify-end gap-2 pt-2">
               <VoxelButton type="button" variant="ghost" onClick={handleClose}>
-                Cancel
+                {t("common.cancel")}
               </VoxelButton>
               <VoxelButton type="submit" variant="primary" disabled={submitting}>
-                {submitting ? "Saving..." : editingMonitor ? "Save Changes" : "Create Monitor"}
+                {submitting
+                  ? t("common.saving")
+                  : editingMonitor
+                    ? t("common.saveChanges")
+                    : t("modal.createMonitor")}
               </VoxelButton>
             </div>
           </form>
@@ -461,7 +469,9 @@ export function QuickAddModal({
           <form onSubmit={handleSubmitRepo} className="space-y-3.5">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="sm:col-span-2 space-y-1">
-                <label className="block text-xs font-bold text-ink">Repository (owner/repo)</label>
+                <label className="block text-xs font-bold text-ink">
+                  {t("modal.repoFullName")}
+                </label>
                 <input
                   required
                   value={repoName}
@@ -471,7 +481,7 @@ export function QuickAddModal({
                 />
               </div>
               <div className="space-y-1">
-                <label className="block text-xs font-bold text-ink">Branch</label>
+                <label className="block text-xs font-bold text-ink">{t("modal.branch")}</label>
                 <input
                   required
                   value={repoBranch}
@@ -481,12 +491,12 @@ export function QuickAddModal({
               </div>
             </div>
             <div className="space-y-1">
-              <label className="block text-xs font-bold text-ink">GitHub Vault Connection</label>
+              <label className="block text-xs font-bold text-ink">{t("modal.githubConn")}</label>
               <VoxelSelect
                 value={repoConnId}
                 onChange={setRepoConnId}
-                placeholder="Select GitHub token..."
-                emptyMessage="No GitHub token saved in Vault yet"
+                placeholder={t("modal.selectGithubToken")}
+                emptyMessage={t("modal.noGithubToken")}
                 className="text-xs"
                 options={githubConns.map((c) => ({
                   value: String(c.id),
@@ -495,7 +505,7 @@ export function QuickAddModal({
               />
               {githubConns.length === 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-ink-secondary">
-                  <span>No GitHub connection in Vault yet.</span>
+                  <span>{t("modal.noGithubToken")}</span>
                   <button
                     type="button"
                     onClick={() => {
@@ -504,23 +514,28 @@ export function QuickAddModal({
                     }}
                     className="text-xs font-bold text-cube-blue hover:underline"
                   >
-                    Add GitHub Connection
+                    {t("modal.addGithubConn")}
                   </button>
                 </div>
               )}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
-                <label className="block text-xs font-bold text-ink">Local Path (optional)</label>
+                <label className="block text-xs font-bold text-ink">{t("modal.localPath")}</label>
                 <input
                   value={repoPath}
                   onChange={(e) => setRepoPath(e.target.value)}
                   className="voxel-input font-metric text-xs"
                   placeholder="/srv/my-service"
                 />
+                <p className="text-[11px] text-ink-secondary leading-snug">
+                  {t("modal.localPathHint")}
+                </p>
               </div>
               <div className="space-y-1">
-                <label className="block text-xs font-bold text-ink">Linked Container</label>
+                <label className="block text-xs font-bold text-ink">
+                  {t("modal.linkedContainer")}
+                </label>
                 <VoxelCombobox
                   value={repoContainer}
                   onChange={setRepoContainer}
@@ -537,24 +552,25 @@ export function QuickAddModal({
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
-                <label className="block text-xs font-bold text-ink">Deploy Task (recommended)</label>
+                <label className="block text-xs font-bold text-ink">{t("modal.deployTask")}</label>
                 <VoxelSelect
                   value={repoDeployTaskId}
                   onChange={setRepoDeployTaskId}
                   className="text-xs"
                   options={[
-                    { value: "", label: "None (git pull / container restart)" },
-                    ...tasks.map((t) => ({
-                      value: String(t.id),
-                      label: t.name,
-                      description: `${t.action_type} · ${t.trigger_type}`,
+                    { value: "", label: t("modal.deployTaskNone") },
+                    ...tasks.map((taskItem) => ({
+                      value: String(taskItem.id),
+                      label: taskItem.name,
+                      description: `${taskItem.action_type} · ${taskItem.trigger_type}`,
                     })),
                   ]}
                 />
               </div>
               <div className="space-y-1">
                 <label className="block text-xs font-bold text-ink">
-                  Webhook HMAC Secret {editingRepo?.webhook_configured ? "(configured)" : "(optional)"}
+                  {t("modal.webhookSecret")}{" "}
+                  {editingRepo?.webhook_configured ? `(${t("conn.configured")})` : ""}
                 </label>
                 <input
                   type="password"
@@ -563,18 +579,22 @@ export function QuickAddModal({
                   className="voxel-input font-metric text-xs"
                   placeholder={
                     editingRepo?.webhook_configured
-                      ? "Leave blank to keep current secret"
-                      : "Used to verify X-Hub-Signature-256"
+                      ? t("modal.webhookSecretKeep")
+                      : t("modal.webhookSecretHint")
                   }
                 />
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <VoxelButton type="button" variant="ghost" onClick={handleClose}>
-                Cancel
+                {t("common.cancel")}
               </VoxelButton>
               <VoxelButton type="submit" variant="primary" disabled={submitting}>
-                {submitting ? "Saving..." : editingRepo ? "Save Changes" : "Save Repository"}
+                {submitting
+                  ? t("common.saving")
+                  : editingRepo
+                    ? t("common.saveChanges")
+                    : t("modal.saveRepo")}
               </VoxelButton>
             </div>
           </form>
@@ -584,12 +604,12 @@ export function QuickAddModal({
           <form onSubmit={handleSubmitConnection} className="space-y-3.5">
             {editingConnection && (
               <div className="p-2.5 rounded-control bg-surface-muted/60 border border-border-voxel text-xs text-ink-secondary">
-                Leave secret fields blank to keep existing Fernet-encrypted credentials unchanged.
+                {t("modal.connEditNotice")}
               </div>
             )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
-                <label className="block text-xs font-bold text-ink">Connection Name</label>
+                <label className="block text-xs font-bold text-ink">{t("modal.connName")}</label>
                 <input
                   required
                   value={connName}
@@ -599,7 +619,7 @@ export function QuickAddModal({
                 />
               </div>
               <div className="space-y-1">
-                <label className="block text-xs font-bold text-ink">Provider</label>
+                <label className="block text-xs font-bold text-ink">{t("modal.provider")}</label>
                 <VoxelSelect
                   value={connProvider}
                   onChange={(v) => setConnProvider(v as ConnectionProvider)}
@@ -625,14 +645,14 @@ export function QuickAddModal({
 
             {connProvider === "github" && (
               <div className="space-y-1">
-                <label className="block text-xs font-bold text-ink">Personal Access Token</label>
+                <label className="block text-xs font-bold text-ink">{t("modal.pat")}</label>
                 <input
                   required={!editingConnection}
                   type="password"
                   value={connToken}
                   onChange={(e) => setConnToken(e.target.value)}
                   className="voxel-input font-metric text-xs"
-                  placeholder={editingConnection ? "Leave blank to keep existing token" : "ghp_..."}
+                  placeholder={editingConnection ? t("modal.webhookSecretKeep") : "ghp_..."}
                 />
               </div>
             )}
@@ -640,24 +660,24 @@ export function QuickAddModal({
             {connProvider === "telegram" && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="block text-xs font-bold text-ink">Bot Token</label>
+                  <label className="block text-xs font-bold text-ink">{t("modal.botToken")}</label>
                   <input
                     required={!editingConnection}
                     type="password"
                     value={connToken}
                     onChange={(e) => setConnToken(e.target.value)}
                     className="voxel-input font-metric text-xs"
-                    placeholder={editingConnection ? "Keep current token" : "123456:ABC..."}
+                    placeholder={editingConnection ? t("modal.webhookSecretKeep") : "123456:ABC..."}
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="block text-xs font-bold text-ink">Chat ID</label>
+                  <label className="block text-xs font-bold text-ink">{t("modal.chatId")}</label>
                   <input
                     required={!editingConnection}
                     value={connChatId}
                     onChange={(e) => setConnChatId(e.target.value)}
                     className="voxel-input font-metric text-xs"
-                    placeholder={editingConnection ? "Keep current chat_id" : "-1001234567890"}
+                    placeholder={editingConnection ? t("modal.webhookSecretKeep") : "-1001234567890"}
                   />
                 </div>
               </div>
@@ -669,7 +689,9 @@ export function QuickAddModal({
               <>
                 <div className="space-y-1">
                   <label className="block text-xs font-bold text-ink">
-                    {connProvider === "generic_http" ? "Endpoint URL" : "Webhook URL"}
+                    {connProvider === "generic_http"
+                      ? t("modal.endpointUrl")
+                      : t("modal.webhookUrl")}
                   </label>
                   <input
                     required={!editingConnection}
@@ -677,20 +699,20 @@ export function QuickAddModal({
                     value={connUrl}
                     onChange={(e) => setConnUrl(e.target.value)}
                     className="voxel-input font-metric text-xs"
-                    placeholder={editingConnection ? "Leave blank to keep existing URL" : "https://..."}
+                    placeholder={editingConnection ? t("modal.webhookSecretKeep") : "https://..."}
                   />
                 </div>
                 {connProvider !== "discord" && (
                   <div className="space-y-1">
                     <label className="block text-xs font-bold text-ink">
-                      Bearer Token / Secret (optional)
+                      {t("modal.bearerOptional")}
                     </label>
                     <input
                       type="password"
                       value={connToken}
                       onChange={(e) => setConnToken(e.target.value)}
                       className="voxel-input font-metric text-xs"
-                      placeholder={editingConnection ? "Leave blank to keep existing secret" : ""}
+                      placeholder={editingConnection ? t("modal.webhookSecretKeep") : ""}
                     />
                   </div>
                 )}
@@ -699,14 +721,14 @@ export function QuickAddModal({
 
             <div className="flex justify-end gap-2 pt-2">
               <VoxelButton type="button" variant="ghost" onClick={handleClose}>
-                Cancel
+                {t("common.cancel")}
               </VoxelButton>
               <VoxelButton type="submit" variant="primary" disabled={submitting}>
                 {submitting
-                  ? "Saving..."
+                  ? t("common.saving")
                   : editingConnection
-                    ? "Save Changes"
-                    : "Save to Vault"}
+                    ? t("common.saveChanges")
+                    : t("modal.saveToVault")}
               </VoxelButton>
             </div>
           </form>

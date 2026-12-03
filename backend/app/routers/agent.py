@@ -30,6 +30,7 @@ from app.models.tables import (
     Monitor,
     MonitorStatus,
     RunStatus,
+    ServiceConfig,
     Task,
     TaskRun,
     TriggeredBy,
@@ -38,7 +39,7 @@ from app.models.tables import (
 from app.security.api_keys import authenticate_api_key, require_agent_scope
 from app.security.auth import SESSION_COOKIE_NAME, verify_session_token
 from app.services import github_ops
-from app.services.docker_client import docker_service
+from app.services.docker_client import apply_service_overrides, docker_service
 from app.services.host_metrics import host_metrics_collector
 from app.services.notifier import notify_owner_channels
 from app.services.port_scanner import get_auto_port_map
@@ -219,9 +220,12 @@ async def agent_overview(
 )
 async def agent_containers(
     _key: ApiKey = Depends(require_agent_scope("read")),
+    session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     """Return compact container inventory for Hermes Agent."""
     res = await docker_service.list_containers(include_ignored=False)
+    configs = list((await session.exec(select(ServiceConfig))).all())
+    containers = apply_service_overrides(res.get("containers", []), configs)
     compact = [
         {
             "name": c["name"],
@@ -231,9 +235,10 @@ async def agent_containers(
             "health": c["health"],
             "exit_code": c["exit_code"],
             "ports": [p["host_port"] for p in c["ports"] if p.get("host_port")],
+            "custom_url": c.get("custom_url"),
             "github_repo": c["github_repo"],
         }
-        for c in res.get("containers", [])
+        for c in containers
     ]
     return {
         "docker_available": res.get("docker_available", False),
@@ -279,9 +284,10 @@ async def agent_container_logs(
 )
 async def agent_ports(
     _key: ApiKey = Depends(require_agent_scope("read")),
+    session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     """Return compact port map for Hermes Agent."""
-    data = await get_auto_port_map()
+    data = await get_auto_port_map(session=session)
     return {
         "lan_ip": data["lan_ip"],
         "ports": [
@@ -291,6 +297,7 @@ async def agent_ports(
                 "source": p["source"],
                 "service": p["service_name"],
                 "url": p["url"],
+                "custom_url": p.get("custom_url"),
             }
             for p in data["ports"]
         ],

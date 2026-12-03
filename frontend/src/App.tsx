@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./lib/api";
-import { resolveAccessHost } from "./lib/host";
+import { resolveHostLanIp } from "./lib/host";
+import { useI18n } from "./lib/i18n";
 import {
   getInitialRoute,
   getRouteQueryParam,
@@ -9,6 +10,7 @@ import {
   setRouteQueryParam,
 } from "./lib/router";
 import { useSSE } from "./lib/sse";
+import { formatCompactTime } from "./lib/time";
 import type {
   ConnectionItem,
   ContainerItem,
@@ -22,12 +24,14 @@ import { AppShell, type NavTab } from "./components/AppShell";
 import { CommandPalette } from "./components/CommandPalette";
 import { ContainerDrawer } from "./components/ContainerDrawer";
 import { QuickAddModal, type QuickAddKind } from "./components/QuickAddModal";
+import { ServiceConfigModal } from "./components/ServiceConfigModal";
 import { SkeletonBlock } from "./components/SkeletonBlock";
-import { TaskFormModal } from "./components/TaskFormModal";
+import { TaskFormModal, type TaskFormDraft } from "./components/TaskFormModal";
 import { useToast } from "./components/ToastProvider";
 import { VoxelCard } from "./components/VoxelCard";
-import { Automations } from "./pages/Automations";
+import { Automations, type ExternalLiveRun } from "./pages/Automations";
 import { ConnectionsAccess } from "./pages/ConnectionsAccess";
+import { Docs } from "./pages/Docs";
 import { Login } from "./pages/Login";
 import { Overview } from "./pages/Overview";
 import { ServicesPorts } from "./pages/ServicesPorts";
@@ -37,10 +41,12 @@ interface AutomationLiveEvent {
   run_id?: number;
   status?: string;
   full_name?: string;
+  ts?: string;
 }
 
 export function App() {
   const { pushToast } = useToast();
+  const { t } = useI18n();
   const [user, setUser] = useState<User | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [activeTab, setActiveTab] = useState<NavTab>(() => getInitialRoute().tab);
@@ -48,13 +54,14 @@ export function App() {
   const [selectedContainer, setSelectedContainer] = useState<ContainerItem | null>(null);
   const [pendingApprovals, setPendingApprovals] = useState(0);
   const [refreshSignal, setRefreshSignal] = useState(0);
+  const [lastEventAt, setLastEventAt] = useState<string | null>(null);
 
   // Shared lookup caches for QuickAdd, TaskForm, and Ctrl+K Command Palette
   const [containers, setContainers] = useState<ContainerItem[]>([]);
   const [connections, setConnections] = useState<ConnectionItem[]>([]);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [ports, setPorts] = useState<PortMapEntry[]>([]);
-  const [lanIp, setLanIp] = useState<string>(() => resolveAccessHost(null));
+  const [lanIp, setLanIp] = useState<string>("");
   const [hostname, setHostname] = useState<string>("");
 
   // Modal & Edit states
@@ -63,9 +70,12 @@ export function App() {
   const [editingMonitor, setEditingMonitor] = useState<MonitorItem | null>(null);
   const [editingRepo, setEditingRepo] = useState<GitHubRepoItem | null>(null);
   const [editingConnection, setEditingConnection] = useState<ConnectionItem | null>(null);
+  const [editingService, setEditingService] = useState<ContainerItem | null>(null);
 
   const [taskModalOpen, setTaskModalOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<TaskItem | null>(null);
+  const [taskDraft, setTaskDraft] = useState<TaskFormDraft | null>(null);
+  const [externalLiveRun, setExternalLiveRun] = useState<ExternalLiveRun | null>(null);
   const [cmdOpen, setCmdOpen] = useState(false);
 
   // Server boot/build fingerprint for seamless auto-reload after ops-panel self-rebuild
@@ -106,6 +116,39 @@ export function App() {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
+  const getLoadedEntryScript = (): string | null => {
+    const el = document.querySelector<HTMLScriptElement>('script[type="module"][src*="/assets/"]');
+    return el?.getAttribute("src") ?? null;
+  };
+
+  const purgeStaleCachesAndReload = useCallback(async (versionTag: string) => {
+    if (reloadingRef.current) return;
+    const guardKey = "ops_panel_reloaded_version";
+    try {
+      if (window.sessionStorage.getItem(guardKey) === versionTag) {
+        return;
+      }
+      window.sessionStorage.setItem(guardKey, versionTag);
+    } catch {
+      // Ignore storage failures
+    }
+    reloadingRef.current = true;
+    pushToast("info", t("toast.updatedReload"));
+    try {
+      if ("caches" in window) {
+        const keys = await window.caches.keys();
+        await Promise.all(keys.map((k) => window.caches.delete(k)));
+      }
+      if ("serviceWorker" in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.update().catch(() => {})));
+      }
+    } catch {
+      // Proceed with reload even if cache cleanup fails
+    }
+    window.setTimeout(() => window.location.reload(), 500);
+  }, [pushToast, t]);
+
   // Check authentication and capture initial server boot/build fingerprint
   useEffect(() => {
     api
@@ -115,6 +158,10 @@ export function App() {
           bootId: h.boot_id ?? null,
           buildId: h.build_id ?? null,
         };
+        const loadedScript = getLoadedEntryScript();
+        if (h.entry_script && loadedScript && loadedScript !== h.entry_script) {
+          void purgeStaleCachesAndReload(h.build_id ?? h.entry_script);
+        }
       })
       .catch(() => {
         // Non-fatal
@@ -125,17 +172,20 @@ export function App() {
       .then((u) => setUser(u))
       .catch(() => setUser(null))
       .finally(() => setAuthChecked(true));
-  }, []);
+  }, [purgeStaleCachesAndReload]);
 
   const checkServerRestartOrRebuild = useCallback(async () => {
     if (reloadingRef.current) return;
     try {
       const h = await api.health();
+      const loadedScript = getLoadedEntryScript();
+      if (h.entry_script && loadedScript && loadedScript !== h.entry_script) {
+        await purgeStaleCachesAndReload(h.build_id ?? h.entry_script);
+        return;
+      }
       const prev = serverFingerprintRef.current;
       if (prev.buildId && h.build_id && prev.buildId !== h.build_id) {
-        reloadingRef.current = true;
-        pushToast("info", "Ops Panel updated — reloading on current page...");
-        window.setTimeout(() => window.location.reload(), 650);
+        await purgeStaleCachesAndReload(h.build_id);
         return;
       }
       if (prev.bootId && h.boot_id && prev.bootId !== h.boot_id) {
@@ -143,7 +193,7 @@ export function App() {
           bootId: h.boot_id ?? null,
           buildId: h.build_id ?? null,
         };
-        pushToast("info", "Ops Panel reconnected after restart — refreshing data");
+        pushToast("info", t("toast.reconnected"));
         triggerRefresh();
         return;
       }
@@ -154,13 +204,17 @@ export function App() {
         };
       }
     } catch {
-      // Server still restarting; next reconnect / poll will check again
+      // Server still restarting; next reconnect will check again
     }
-  }, [pushToast, triggerRefresh]);
+  }, [purgeStaleCachesAndReload, pushToast, t, triggerRefresh]);
 
-  // Global SSE live automation/webhook listener (refreshes active views immediately on background changes)
+  const handleEventsReady = useCallback((ev: AutomationLiveEvent) => {
+    setLastEventAt(formatCompactTime(ev.ts));
+  }, []);
+
   const handleAutomationEvent = useCallback(
     (ev: AutomationLiveEvent) => {
+      setLastEventAt(formatCompactTime(ev.ts));
       if (
         ev.type === "run_started" ||
         ev.type === "run_finished" ||
@@ -180,9 +234,11 @@ export function App() {
 
   useSSE<AutomationLiveEvent>({
     url: user ? "/api/task-runs/events" : null,
-    eventName: "update",
     enabled: Boolean(user),
-    onMessage: handleAutomationEvent,
+    events: {
+      ready: handleEventsReady,
+      update: handleAutomationEvent,
+    },
     onReconnect: handleEventsReconnect,
   });
 
@@ -219,14 +275,12 @@ export function App() {
         setHostname(metricsRes.hostname);
       }
 
-      // Restore or keep synced ContainerDrawer if ?container=<name> is present in URL
       const urlContainer = getRouteQueryParam("container");
-      if (urlContainer) {
-        const match = cRes.containers.find((c) => c.name === urlContainer);
-        if (match) {
-          setSelectedContainer(match);
-        }
-      }
+      setSelectedContainer((prev) => {
+        const targetName = urlContainer ?? prev?.name ?? null;
+        if (!targetName) return null;
+        return cRes.containers.find((c) => c.name === targetName) ?? prev;
+      });
     } catch {
       // Non-fatal lookup failure
     }
@@ -277,12 +331,46 @@ export function App() {
 
   const openNewTask = () => {
     setEditingTask(null);
+    setTaskDraft(null);
     setTaskModalOpen(true);
   };
 
   const openEditTask = (task: TaskItem) => {
     setEditingTask(task);
+    setTaskDraft(null);
     setTaskModalOpen(true);
+  };
+
+  const resumeTaskDraft = () => {
+    setTaskModalOpen(true);
+  };
+
+  const handleCloseTaskModal = () => {
+    setTaskModalOpen(false);
+    setTaskDraft(null);
+  };
+
+  const handleTaskSaved = () => {
+    setTaskDraft(null);
+    triggerRefresh();
+  };
+
+  const handleTaskTestRunStarted = (payload: {
+    runId: number;
+    label: string;
+    draft: TaskFormDraft;
+  }) => {
+    setTaskDraft(payload.draft);
+    setTaskModalOpen(false);
+    if (activeTab !== "automations") {
+      handleSelectTab("automations");
+    }
+    setExternalLiveRun({ id: payload.runId, label: payload.label, fromDraft: true });
+    pushToast(
+      "info",
+      t("toast.testRunStarted", { name: payload.draft.name || "Draft Task", id: payload.runId }),
+    );
+    triggerRefresh();
   };
 
   const handleRunTaskFromPalette = async (task: TaskItem) => {
@@ -290,6 +378,7 @@ export function App() {
       const res = await api.runTask(task.id);
       pushToast("info", `Running "${task.name}" (Run #${res.run_id})`);
       handleSelectTab("automations");
+      setExternalLiveRun({ id: res.run_id, label: task.name });
       triggerRefresh();
     } catch (err) {
       pushToast("error", err instanceof Error ? err.message : "Failed to trigger task");
@@ -304,7 +393,7 @@ export function App() {
     }
     setUser(null);
     handleSelectContainer(null);
-    pushToast("info", "Signed out");
+    pushToast("info", t("toast.signedOut"));
   };
 
   if (!authChecked) {
@@ -323,7 +412,7 @@ export function App() {
     return <Login onSuccess={(u) => setUser(u)} />;
   }
 
-  const displayHost = resolveAccessHost(lanIp);
+  const displayHost = resolveHostLanIp(lanIp);
 
   return (
     <AppShell
@@ -351,6 +440,7 @@ export function App() {
       {activeTab === "services" && (
         <ServicesPorts
           onSelectContainer={handleSelectContainer}
+          onEditService={setEditingService}
           onOpenAddMonitor={() => openQuickAdd("monitor")}
           onEditMonitor={openEditMonitor}
           onDataChanged={triggerRefresh}
@@ -365,6 +455,11 @@ export function App() {
           onOpenAddRepo={() => openQuickAdd("repo")}
           onEditRepo={openEditRepo}
           onDataChanged={triggerRefresh}
+          externalLiveRun={externalLiveRun}
+          onClearExternalLiveRun={() => setExternalLiveRun(null)}
+          hasTaskDraft={Boolean(taskDraft)}
+          onResumeTaskDraft={resumeTaskDraft}
+          lastEventAt={lastEventAt}
           refreshSignal={refreshSignal}
         />
       )}
@@ -380,11 +475,21 @@ export function App() {
         />
       )}
 
+      {activeTab === "docs" && <Docs displayHost={displayHost} onNavigate={handleSelectTab} />}
+
       <ContainerDrawer
         container={selectedContainer}
-        lanIp={lanIp}
+        lanIp={displayHost}
+        onEditService={setEditingService}
         onClose={() => handleSelectContainer(null)}
         onRefresh={triggerRefresh}
+      />
+
+      <ServiceConfigModal
+        container={editingService}
+        lanIp={displayHost}
+        onClose={() => setEditingService(null)}
+        onSaved={triggerRefresh}
       />
 
       <QuickAddModal
@@ -405,11 +510,13 @@ export function App() {
       <TaskFormModal
         open={taskModalOpen}
         editingTask={editingTask}
+        initialDraft={taskDraft}
         lanIp={displayHost}
         connections={connections}
         containers={containers}
-        onClose={() => setTaskModalOpen(false)}
-        onSaved={triggerRefresh}
+        onClose={handleCloseTaskModal}
+        onSaved={handleTaskSaved}
+        onTestRunStarted={handleTaskTestRunStarted}
       />
 
       <CommandPalette
@@ -418,10 +525,10 @@ export function App() {
         containers={containers}
         tasks={tasks}
         ports={ports}
-        lanIp={lanIp}
+        lanIp={displayHost}
         onNavigate={handleSelectTab}
         onSelectContainer={handleSelectContainer}
-        onRunTask={(t) => void handleRunTaskFromPalette(t)}
+        onRunTask={(task) => void handleRunTaskFromPalette(task)}
         onOpenQuickAdd={() => openQuickAdd("picker")}
       />
     </AppShell>

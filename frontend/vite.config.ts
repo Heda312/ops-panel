@@ -11,7 +11,8 @@ export default defineConfig({
       manifest: {
         name: "Ops Panel — Personal Server Command Center",
         short_name: "Ops Panel",
-        description: "Self-hosted Linux server monitoring, Docker ops, dynamic tasks, and Hermes Agent command center.",
+        description:
+          "Self-hosted Linux server monitoring, Docker ops, dynamic tasks, and Hermes Agent command center.",
         theme_color: "#43B869",
         background_color: "#F4EFE6",
         display: "standalone",
@@ -32,7 +33,22 @@ export default defineConfig({
         ],
       },
       workbox: {
-        navigateFallbackDenylist: [/^\/api\//],
+        cleanupOutdatedCaches: true,
+        clientsClaim: true,
+        skipWaiting: true,
+        // Never precache index.html or hashed JS/CSS cache-first; always fetch latest app shell
+        globPatterns: ["**/*.{svg,png,ico,woff2,webmanifest}"],
+        navigateFallback: null,
+        runtimeCaching: [
+          {
+            urlPattern: ({ request }) => request.mode === "navigate",
+            handler: "NetworkFirst",
+            options: {
+              cacheName: "ops-panel-pages",
+              networkTimeoutSeconds: 4,
+            },
+          },
+        ],
       },
     }),
   ],

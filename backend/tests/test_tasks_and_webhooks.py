@@ -672,3 +672,40 @@ async def test_api_key_update_endpoint(authed_client: AsyncClient) -> None:
     assert body["name"] == "Hermes V2"
     assert body["scopes"] == ["read", "run_task"]
     assert body["is_active"] is False
+
+
+@pytest.mark.asyncio
+async def test_task_runs_limit_all_and_sse_timestamps(authed_client: AsyncClient) -> None:
+    """GET /api/task-runs supports explicit limits and limit=0 (all), and RunStreamHub stamps ts."""
+    from app.database import get_session_factory
+    from app.models.tables import TaskRun, utcnow
+
+    factory = get_session_factory()
+    async with factory() as db:
+        for i in range(5):
+            db.add(
+                TaskRun(
+                    task_id=None,
+                    action_label=f"Batch Run {i}",
+                    triggered_by=TriggeredBy.user,
+                    status=RunStatus.success,
+                    exit_code=0,
+                    started_at=utcnow(),
+                    finished_at=utcnow(),
+                    duration_ms=10,
+                )
+            )
+        await db.commit()
+
+    limited = await authed_client.get("/api/task-runs?limit=2")
+    assert limited.status_code == 200
+    assert len(limited.json()) == 2
+
+    all_runs = await authed_client.get("/api/task-runs?limit=0")
+    assert all_runs.status_code == 200
+    assert len(all_runs.json()) >= 5
+
+    # Verify RunStreamHub automatically adds ISO timestamp `ts` to published SSE frames
+    task_engine.hub.start_run(99991)
+    task_engine.hub.publish(99991, {"type": "log", "line": "hello"})
+    assert "ts" in task_engine.hub._buffers[99991][0]

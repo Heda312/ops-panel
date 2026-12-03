@@ -13,7 +13,13 @@ from sqlalchemy import text
 
 from app.config import Settings
 from app.database import get_engine
-from app.services.docker_client import _serialize_container, classify_log_level, mask_env_list
+from app.services.docker_client import (
+    _serialize_container,
+    classify_log_level,
+    docker_service,
+    mask_env_list,
+    normalize_service_url,
+)
 from app.services.host_metrics import HostMetricsCollector, host_metrics_collector
 
 
@@ -137,10 +143,12 @@ async def test_containers_graceful_degradation_and_ports(authed_client: AsyncCli
 
     health_res = await authed_client.get("/api/health")
     assert health_res.status_code == 200
+    assert "no-store" in health_res.headers.get("cache-control", "")
     health_body = health_res.json()
     assert health_body["status"] == "ok"
     assert health_body["boot_id"]
     assert health_body["build_id"]
+    assert "entry_script" in health_body
 
 
 @pytest.mark.asyncio
@@ -240,3 +248,155 @@ def test_default_settings_are_generic(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = Settings(_env_file=None)
     assert settings.admin_username == "admin"
     assert settings.lan_ip == "auto"
+
+
+def test_normalize_service_url_and_panel_url_label() -> None:
+    """Service URLs auto-prepend https://, strip root slash, and block unsafe schemes."""
+    assert normalize_service_url("immich.example.com", strict=True) == "https://immich.example.com"
+    assert normalize_service_url("immich.example.com/", strict=True) == "https://immich.example.com"
+    assert (
+        normalize_service_url("http://192.168.1.2:2283/", strict=True)
+        == "http://192.168.1.2:2283"
+    )
+    assert (
+        normalize_service_url("https://app.example.com/subpath", strict=True)
+        == "https://app.example.com/subpath"
+    )
+    assert normalize_service_url("   ", strict=True) is None
+    assert normalize_service_url("javascript:alert(1)", strict=False) is None
+    assert normalize_service_url("ftp://files.local", strict=False) is None
+
+    with pytest.raises(ValueError):
+        normalize_service_url("javascript:alert(1)", strict=True)
+    with pytest.raises(ValueError):
+        normalize_service_url("ftp://files.local", strict=True)
+
+    class FakeLabeledContainer:
+        short_id = "def67890"
+        name = "immich_server"
+        status = "running"
+        attrs = {
+            "Config": {
+                "Image": "ghcr.io/immich-app/immich-server:release",
+                "Labels": {
+                    "panel.name": "Immich Label",
+                    "panel.group": "Photos",
+                    "panel.url": "photos.example.com",
+                },
+            },
+            "State": {"Status": "running"},
+            "NetworkSettings": {"Ports": {}},
+        }
+
+    serialized = _serialize_container(FakeLabeledContainer(), "192.168.1.2")
+    assert serialized["custom_url"] == "https://photos.example.com"
+    assert serialized["label_custom_url"] == "https://photos.example.com"
+    assert serialized["has_override"] is False
+
+
+@pytest.mark.asyncio
+async def test_service_config_crud_and_overrides(
+    authed_client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SQLite ServiceConfig overrides apply across containers, overview, and port map."""
+
+    async def fake_list_containers(include_ignored: bool = False) -> dict[str, object]:
+        return {
+            "docker_available": True,
+            "error": None,
+            "containers": [
+                {
+                    "id": "abc12345",
+                    "name": "immich_server",
+                    "display_name": "immich_server",
+                    "group": "immich",
+                    "ignore": False,
+                    "image": "ghcr.io/immich-app/immich-server:release",
+                    "status": "running",
+                    "health": "healthy",
+                    "exit_code": 0,
+                    "started_at": None,
+                    "created_at": None,
+                    "health_url": None,
+                    "github_repo": None,
+                    "custom_url": "https://label.example.com",
+                    "label_custom_url": "https://label.example.com",
+                    "label_display_name": "immich_server",
+                    "label_group": "immich",
+                    "has_override": False,
+                    "override_custom_url": None,
+                    "override_display_name": None,
+                    "override_group_name": None,
+                    "ports": [
+                        {
+                            "host_ip": "0.0.0.0",
+                            "host_port": 2283,
+                            "container_port": "2283",
+                            "protocol": "tcp",
+                            "url": "http://192.168.1.2:2283",
+                        }
+                    ],
+                    "labels": {},
+                }
+            ],
+        }
+
+    monkeypatch.setattr(docker_service, "list_containers", fake_list_containers)
+
+    # Reject unsafe scheme
+    bad_res = await authed_client.put(
+        "/api/containers/immich_server/config",
+        json={"custom_url": "javascript:alert(1)", "display_name": None, "group_name": None},
+    )
+    assert bad_res.status_code == 422
+
+    # Save bare domain + custom display name & group
+    saved = await authed_client.put(
+        "/api/containers/immich_server/config",
+        json={
+            "custom_url": "immich.myhome.io",
+            "display_name": "Immich Photos",
+            "group_name": "Media",
+        },
+    )
+    assert saved.status_code == 200
+    saved_body = saved.json()
+    assert saved_body["custom_url"] == "https://immich.myhome.io"
+    assert saved_body["display_name"] == "Immich Photos"
+    assert saved_body["group_name"] == "Media"
+    assert saved_body["has_override"] is True
+
+    # Verify GET /api/containers applies override
+    c_res = await authed_client.get("/api/containers")
+    assert c_res.status_code == 200
+    item = c_res.json()["containers"][0]
+    assert item["custom_url"] == "https://immich.myhome.io"
+    assert item["display_name"] == "Immich Photos"
+    assert item["group"] == "Media"
+    assert item["has_override"] is True
+    assert item["ports"][0]["url"] == "http://192.168.1.2:2283"
+
+    # Verify GET /api/system/overview applies override
+    ov_res = await authed_client.get("/api/system/overview")
+    assert ov_res.status_code == 200
+    ov_item = ov_res.json()["containers"]["items"][0]
+    assert ov_item["custom_url"] == "https://immich.myhome.io"
+    assert ov_item["display_name"] == "Immich Photos"
+
+    # Verify GET /api/system/ports includes custom_url alongside host LAN IP url
+    ports_res = await authed_client.get("/api/system/ports")
+    assert ports_res.status_code == 200
+    port_match = next(p for p in ports_res.json()["ports"] if p["port"] == 2283)
+    assert port_match["service_name"] == "Immich Photos"
+    assert port_match["custom_url"] == "https://immich.myhome.io"
+    assert port_match["url"].endswith(":2283")
+
+    # Reset back to Docker label defaults via DELETE
+    del_res = await authed_client.delete("/api/containers/immich_server/config")
+    assert del_res.status_code == 200
+    c_after = await authed_client.get("/api/containers")
+    reset_item = c_after.json()["containers"][0]
+    assert reset_item["custom_url"] == "https://label.example.com"
+    assert reset_item["display_name"] == "immich_server"
+    assert reset_item["has_override"] is False

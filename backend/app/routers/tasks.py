@@ -251,18 +251,22 @@ async def test_run_task(
 
 @router.get("/api/task-runs", response_model=list[TaskRunPublic])
 async def list_task_runs(
-    limit: int = Query(default=50, ge=1, le=200),
+    limit: int = Query(default=50, ge=0, le=2000),
     task_id: int | None = Query(default=None),
     triggered_by: TriggeredBy | None = Query(default=None),
     _user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> list[TaskRunPublic]:
-    """List execution audit history from task_runs."""
-    stmt = select(TaskRun).order_by(desc(TaskRun.started_at)).limit(limit)
+    """List execution audit history from task_runs (limit=0 returns all records up to safety cap)."""
+    stmt = select(TaskRun).order_by(desc(TaskRun.started_at))
     if task_id is not None:
         stmt = stmt.where(TaskRun.task_id == task_id)
     if triggered_by is not None:
         stmt = stmt.where(TaskRun.triggered_by == triggered_by)
+    if limit > 0:
+        stmt = stmt.limit(limit)
+    else:
+        stmt = stmt.limit(2000)
     result = await session.exec(stmt)
     return [_to_run_public(r) for r in result.all()]
 
@@ -275,13 +279,17 @@ async def stream_task_run_events(
     """Stream real-time automation events (run_started, run_updated, run_finished, github_webhook)."""
 
     async def event_generator() -> AsyncGenerator[dict[str, str], None]:
-        yield {"event": "ready", "data": format_sse_frame({"type": "ready"})}
+        yield {"event": "ready", "data": format_sse_frame({"type": "ready", "ts": utcnow().isoformat()})}
         async for frame in task_engine.subscribe_events():
             if await request.is_disconnected():
                 break
             yield {"event": "update", "data": format_sse_frame(frame)}
 
-    return EventSourceResponse(event_generator(), ping=15)
+    return EventSourceResponse(
+        event_generator(),
+        ping=15,
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/api/task-runs/{run_id}/stream")
@@ -298,8 +306,12 @@ async def stream_task_run(
 
     async def event_generator() -> AsyncGenerator[dict[str, str], None]:
         if run.status != RunStatus.running and run_id not in task_engine.hub._buffers:
+            replay_ts = (run.finished_at or run.started_at or utcnow()).isoformat()
             for line in (run.output_tail or "").splitlines():
-                yield {"event": "output", "data": format_sse_frame({"type": "log", "line": line})}
+                yield {
+                    "event": "output",
+                    "data": format_sse_frame({"type": "log", "line": line, "ts": replay_ts}),
+                }
             yield {
                 "event": "done",
                 "data": format_sse_frame(
@@ -309,6 +321,7 @@ async def stream_task_run(
                         "status": run.status.value,
                         "exit_code": run.exit_code,
                         "duration_ms": run.duration_ms,
+                        "ts": replay_ts,
                     }
                 ),
             }
@@ -328,9 +341,13 @@ async def stream_task_run(
                     break
                 combined = handoff_text if handoff_text is not None else (fresh.output_tail or "")
                 lines = combined.splitlines()
+                now_iso = utcnow().isoformat()
                 if len(lines) > sent_lines:
                     for line in lines[sent_lines:]:
-                        yield {"event": "output", "data": format_sse_frame({"type": "log", "line": line})}
+                        yield {
+                            "event": "output",
+                            "data": format_sse_frame({"type": "log", "line": line, "ts": now_iso}),
+                        }
                     sent_lines = len(lines)
                 if fresh.status != RunStatus.running:
                     yield {
@@ -342,6 +359,7 @@ async def stream_task_run(
                                 "status": fresh.status.value,
                                 "exit_code": fresh.exit_code,
                                 "duration_ms": fresh.duration_ms,
+                                "ts": (fresh.finished_at or utcnow()).isoformat(),
                             }
                         ),
                     }
@@ -355,4 +373,8 @@ async def stream_task_run(
             ev_name = "done" if frame.get("type") == "done" else "output"
             yield {"event": ev_name, "data": format_sse_frame(frame)}
 
-    return EventSourceResponse(event_generator(), ping=15)
+    return EventSourceResponse(
+        event_generator(),
+        ping=15,
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+    )

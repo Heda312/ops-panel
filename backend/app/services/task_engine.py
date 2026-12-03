@@ -95,12 +95,13 @@ class RunStreamHub:
 
     def publish(self, run_id: int, event: dict[str, Any]) -> None:
         buf = self._buffers.setdefault(run_id, [])
-        buf.append(event)
+        stamped = event if "ts" in event else {**event, "ts": utcnow().isoformat()}
+        buf.append(stamped)
         if len(buf) > 1000:
             del buf[: len(buf) - 1000]
         for q in list(self._subscribers.get(run_id, [])):
             try:
-                q.put_nowait(event)
+                q.put_nowait(stamped)
             except asyncio.QueueFull:
                 pass
 
@@ -151,7 +152,11 @@ class TaskEngine:
 
     def publish_event(self, event_type: str, payload: dict[str, Any] | None = None) -> None:
         """Broadcast a lightweight automation/audit event to live UI SSE subscribers."""
-        frame: dict[str, Any] = {"type": event_type, **(payload or {})}
+        frame: dict[str, Any] = {
+            "type": event_type,
+            "ts": utcnow().isoformat(),
+            **(payload or {}),
+        }
         for q in list(self._event_subscribers):
             try:
                 q.put_nowait(frame)

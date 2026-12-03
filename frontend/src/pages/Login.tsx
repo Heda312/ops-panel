@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Box, Lock, ShieldCheck } from "lucide-react";
 import { api } from "../lib/api";
+import { useI18n } from "../lib/i18n";
 import type { User } from "../lib/types";
 import { VoxelButton } from "../components/VoxelButton";
 import { VoxelCard } from "../components/VoxelCard";
@@ -11,6 +12,7 @@ interface LoginProps {
 }
 
 export function Login({ onSuccess }: LoginProps) {
+  const { lang, setLang, t } = useI18n();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -24,7 +26,7 @@ export function Login({ onSuccess }: LoginProps) {
       const user = await api.login(username.trim(), password);
       onSuccess(user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Authentication failed");
+      setError(err instanceof Error ? err.message : t("login.authFailed"));
     } finally {
       setSubmitting(false);
     }
@@ -34,16 +36,37 @@ export function Login({ onSuccess }: LoginProps) {
     <div className="min-h-[100dvh] voxel-canvas-bg flex items-center justify-center p-4">
       <div className="w-full max-w-md voxel-enter">
         <VoxelCard padded={false} className="p-6 sm:p-8 space-y-6">
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-voxel-green-deep bg-voxel-green-tint px-2.5 py-1 rounded-badge border border-[#B8E8CB]">
+              <Box className="w-3.5 h-3.5" />
+              Ops Panel
+            </div>
+            <div
+              className="inline-flex items-center rounded-control border border-border-voxel bg-surface-muted/70 p-0.5 font-metric text-[11px] font-bold"
+              role="group"
+              aria-label={t("nav.switchLangTitle")}
+            >
+              {(["id", "en"] as const).map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() => setLang(code)}
+                  className={`px-2 py-0.5 rounded-[5px] uppercase transition-colors ${
+                    lang === code
+                      ? "bg-voxel-green text-surface"
+                      : "text-ink-secondary hover:text-ink"
+                  }`}
+                >
+                  {code}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="flex items-center justify-between gap-4">
             <div className="space-y-1">
-              <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-voxel-green-deep bg-voxel-green-tint px-2.5 py-1 rounded-badge border border-[#B8E8CB]">
-                <Box className="w-3.5 h-3.5" />
-                Ops Panel
-              </div>
-              <h1 className="text-2xl font-extrabold text-ink">Command Center</h1>
-              <p className="text-sm text-ink-secondary">
-                Sign in with your owner credentials to manage services, tasks, and Hermes access.
-              </p>
+              <h1 className="text-2xl font-extrabold text-ink">{t("login.title")}</h1>
+              <p className="text-sm text-ink-secondary">{t("login.subtitle")}</p>
             </div>
             <VoxelServerSvg healthy className="w-20 h-20 shrink-0 hidden sm:block" />
           </div>
@@ -60,7 +83,7 @@ export function Login({ onSuccess }: LoginProps) {
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-1.5">
               <label htmlFor="login-username" className="block text-sm font-bold text-ink">
-                Username
+                {t("login.username")}
               </label>
               <input
                 id="login-username"
@@ -70,13 +93,13 @@ export function Login({ onSuccess }: LoginProps) {
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 className="voxel-input"
-                placeholder="Enter username"
+                placeholder={t("login.usernamePlaceholder")}
               />
             </div>
 
             <div className="space-y-1.5">
               <label htmlFor="login-password" className="block text-sm font-bold text-ink">
-                Password
+                {t("login.password")}
               </label>
               <input
                 id="login-password"
@@ -86,7 +109,7 @@ export function Login({ onSuccess }: LoginProps) {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="voxel-input"
-                placeholder="Enter your password"
+                placeholder={t("login.passwordPlaceholder")}
               />
             </div>
 
@@ -98,13 +121,13 @@ export function Login({ onSuccess }: LoginProps) {
               className="w-full"
             >
               <Lock className="w-4 h-4" />
-              {submitting ? "Verifying..." : "Sign In"}
+              {submitting ? t("login.verifying") : t("login.signIn")}
             </VoxelButton>
           </form>
 
           <div className="pt-3 border-t border-border-voxel flex items-center gap-2 text-xs text-ink-secondary">
             <ShieldCheck className="w-4 h-4 text-voxel-green shrink-0" />
-            <span>Protected with Argon2id hashing, HttpOnly cookie, and login rate limiting.</span>
+            <span>{t("login.securityNote")}</span>
           </div>
         </VoxelCard>
       </div>
