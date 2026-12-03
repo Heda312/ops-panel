@@ -15,7 +15,7 @@ Self-hosted modular monolith (FastAPI + SQLite WAL + React Vite PWA) designed fo
    cp .env.example .env
    ```
 
-2. Generatee strong `VAULT_MASTER_KEY` and `SESSION_SECRET` values:
+2. Generate strong `VAULT_MASTER_KEY` and `SESSION_SECRET` values:
    ```bash
    python3 -c "from cryptography.fernet import Fernet; print('VAULT_MASTER_KEY=' + Fernet.generate_key().decode())"
    python3 -c "import secrets; print('SESSION_SECRET=' + secrets.token_hex(32))"
