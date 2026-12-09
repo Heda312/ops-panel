@@ -6,16 +6,22 @@ import {
   CircleDot,
   Clock,
   Copy,
+  Database,
+  Download,
   Edit3,
   ExternalLink,
   GitBranch,
   GitCommitHorizontal,
+  HardDrive,
   History,
+  KeyRound,
+  Layers,
   Play,
   Plus,
   Radio,
   RefreshCw,
   RotateCw,
+  Server,
   ShieldAlert,
   Terminal,
   Trash2,
@@ -29,10 +35,12 @@ import { getRouteQueryParam, setRouteQueryParam } from "../lib/router";
 import { useSSE } from "../lib/sse";
 import { formatCompactTime, formatJakartaTime } from "../lib/time";
 import type {
+  BackupArtifactItem,
   GitHubIssueItem,
   GitHubRepoActivityResponse,
   GitHubRepoItem,
   GitHubWorkflowRun,
+  RuntimeToolsResponse,
   TaskItem,
   TaskRunItem,
 } from "../lib/types";
@@ -80,6 +88,18 @@ type AuditLimitOption = "20" | "50" | "100" | "all";
 
 const VALID_AUDIT_LIMITS = new Set<AuditLimitOption>(["20", "50", "100", "all"]);
 
+function formatBytesCompact(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let val = bytes;
+  let u = 0;
+  while (val >= 1024 && u < units.length - 1) {
+    val /= 1024;
+    u += 1;
+  }
+  return u === 0 ? `${Math.round(val)} B` : `${val.toFixed(1)} ${units[u]}`;
+}
+
 export function Automations({
   onOpenNewTask,
   onEditTask,
@@ -98,6 +118,9 @@ export function Automations({
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [repos, setRepos] = useState<GitHubRepoItem[]>([]);
   const [runs, setRuns] = useState<TaskRunItem[]>([]);
+  const [backups, setBackups] = useState<BackupArtifactItem[]>([]);
+  const [runtimeTools, setRuntimeTools] = useState<RuntimeToolsResponse | null>(null);
+  const [backupDestFilter, setBackupDestFilter] = useState<string>("all");
   const [loading, setLoading] = useState(true);
   const [runFilter, setRunFilter] = useState<string>(() => getRouteQueryParam("runFilter") ?? "all");
   const [runLimit, setRunLimit] = useState<AuditLimitOption>(() => {
@@ -137,14 +160,18 @@ export function Automations({
 
   const loadAll = useCallback(async () => {
     try {
-      const [tRes, rRes, runRes] = await Promise.all([
+      const [tRes, rRes, runRes, bRes, toolsRes] = await Promise.all([
         api.getTasks(),
         api.getGitHubRepos(),
         api.getTaskRuns(numericLimit),
+        api.getBackups({ limit: 100 }).catch(() => [] as BackupArtifactItem[]),
+        api.getRuntimeTools().catch(() => null),
       ]);
       setTasks(tRes);
       setRepos(rRes);
       setRuns(runRes);
+      setBackups(bRes);
+      if (toolsRes) setRuntimeTools(toolsRes);
       setSelectedRepoId((prev) => {
         if (prev && rRes.some((r) => r.id === prev)) return prev;
         return rRes[0]?.id ?? null;
@@ -351,6 +378,19 @@ export function Automations({
     }
   };
 
+  const handleDeleteBackup = async (art: BackupArtifactItem) => {
+    setBusyKey(`del-backup:${art.id}`);
+    try {
+      await api.deleteBackupArtifact(art.id);
+      pushToast("success", `Removed backup "${art.filename}"`);
+      void loadAll();
+    } catch (err) {
+      pushToast("error", err instanceof Error ? err.message : "Delete backup failed");
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handleSyncRepo = async (repo: GitHubRepoItem) => {
     setBusyKey(`sync:${repo.id}`);
     try {
@@ -455,6 +495,9 @@ export function Automations({
   }, [tasks]);
 
   const filteredRuns = runs.filter((r) => runFilter === "all" || r.triggered_by === runFilter);
+  const filteredBackups = backups.filter(
+    (b) => backupDestFilter === "all" || b.destination_type === backupDestFilter,
+  );
   const selectedRepo = repos.find((r) => r.id === selectedRepoId) ?? null;
   const runningCount = runs.filter((r) => r.status === "running").length;
   const recentDeploys = repoActivity?.deploys ?? [];
@@ -592,8 +635,21 @@ export function Automations({
                         </p>
                       )}
                     </div>
-                    <VoxelBadge tone={task.enabled ? "green" : "neutral"} mono>
-                      {task.action_type.toUpperCase()}
+                    <VoxelBadge
+                      tone={
+                        !task.enabled
+                          ? "neutral"
+                          : task.action_type === "db_backup"
+                            ? "green"
+                            : task.action_type === "pipeline"
+                              ? "amber"
+                              : task.action_type === "ssh"
+                                ? "blue"
+                                : "green"
+                      }
+                      mono
+                    >
+                      {task.action_type.replace("_", " ").toUpperCase()}
                     </VoxelBadge>
                   </div>
 
@@ -602,11 +658,44 @@ export function Automations({
                       <Clock className="w-3 h-3" />
                       {cronExpr ? `cron ${cronExpr}` : task.trigger_type}
                     </VoxelBadge>
-                    {task.action_type === "shell" && Boolean(task.action_config?.timeout_sec) && (
+                    {Boolean(task.action_config?.timeout_sec) && (
                       <VoxelBadge tone="neutral" mono>
                         timeout {String(task.action_config.timeout_sec)}s
                       </VoxelBadge>
                     )}
+                    {Array.isArray(task.action_config?.vault_bindings) &&
+                      task.action_config.vault_bindings.length > 0 && (
+                        <VoxelBadge tone="green" mono>
+                          <KeyRound className="w-3 h-3" />
+                          {task.action_config.vault_bindings.length} vault
+                        </VoxelBadge>
+                      )}
+                    {task.action_type === "db_backup" &&
+                      Array.isArray(task.action_config?.destinations) && (
+                        <VoxelBadge tone="neutral" mono>
+                          <Database className="w-3 h-3" />
+                          {task.action_config.destinations.length} dest
+                        </VoxelBadge>
+                      )}
+                    {task.action_type === "db_backup" &&
+                      Number(task.action_config?.retention_keep_last ?? 0) > 0 && (
+                        <VoxelBadge tone="neutral" mono>
+                          keep {String(task.action_config.retention_keep_last)}
+                        </VoxelBadge>
+                      )}
+                    {task.action_type === "ssh" && (
+                      <VoxelBadge tone="neutral" mono>
+                        <Server className="w-3 h-3" />
+                        ssh
+                      </VoxelBadge>
+                    )}
+                    {task.action_type === "pipeline" &&
+                      Array.isArray(task.action_config?.steps) && (
+                        <VoxelBadge tone="amber" mono>
+                          <Layers className="w-3 h-3" />
+                          {task.action_config.steps.length} steps
+                        </VoxelBadge>
+                      )}
                     {task.allow_agent && (
                       <VoxelBadge tone="green">
                         <Bot className="w-3 h-3" />
@@ -678,6 +767,164 @@ export function Automations({
             title={t("auto.noTasksTitle")}
             description={t("auto.noTasksDesc")}
             actionLabel={t("auto.createFirstTask")}
+            onAction={onOpenNewTask}
+          />
+        )}
+      </VoxelCard>
+
+      {/* SECTION 1.5: Backup Artifacts Viewer & Runtime Tools */}
+      <VoxelCard className="voxel-enter space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex items-center gap-2 flex-wrap">
+              <HardDrive className="w-5 h-5 text-voxel-green shrink-0" />
+              <h2 className="text-lg font-extrabold text-ink">{t("auto.backupsTitle")}</h2>
+              <VoxelBadge tone="green" mono>
+                {backups.filter((b) => b.status === "available").length}
+              </VoxelBadge>
+            </div>
+            <p className="text-xs text-ink-secondary">{t("auto.backupsSubtitle")}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {["all", "local", "rclone", "sftp", "notifier_file"].map((dt) => (
+              <button
+                key={dt}
+                type="button"
+                onClick={() => setBackupDestFilter(dt)}
+                className={`px-2.5 py-1 rounded-badge text-xs font-bold font-metric border ${
+                  backupDestFilter === dt
+                    ? "bg-voxel-green text-surface border-voxel-green-deep"
+                    : "bg-surface-muted/70 text-ink-secondary border-border-voxel hover:text-ink"
+                }`}
+              >
+                {dt === "all" ? t("common.all") : dt}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {runtimeTools && (
+          <div className="p-3 rounded-control bg-surface-muted/45 border border-border-voxel flex flex-wrap items-center gap-2 text-[11px]">
+            <span className="font-bold text-ink">{t("auto.runtimeTools")}:</span>
+            {runtimeTools.tools.map((tool) => (
+              <span
+                key={tool.name}
+                title={tool.path ? `${tool.purpose} (${tool.path})` : `${tool.purpose} (not installed)`}
+                className={`px-2 py-0.5 rounded-badge font-metric font-bold border ${
+                  tool.available
+                    ? "bg-voxel-green-tint text-voxel-green-deep border-[#B8E8CB]"
+                    : "bg-surface text-ink-secondary border-border-voxel opacity-70"
+                }`}
+              >
+                {tool.name}
+              </span>
+            ))}
+            <span className="font-metric text-ink-secondary ml-auto">
+              dir: <strong className="text-ink">{runtimeTools.backup_dir}</strong>
+            </span>
+          </div>
+        )}
+
+        {filteredBackups.length > 0 ? (
+          <div className="overflow-x-auto border border-border-voxel rounded-control">
+            <table className="w-full min-w-[700px] text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-surface-muted/80 text-ink-secondary font-bold border-b border-border-voxel">
+                  <th className="py-2.5 px-3">{t("auto.backupsColFile")}</th>
+                  <th className="py-2.5 px-3">{t("auto.backupsColSource")}</th>
+                  <th className="py-2.5 px-3">{t("auto.backupsColDest")}</th>
+                  <th className="py-2.5 px-3">{t("auto.backupsColSize")}</th>
+                  <th className="py-2.5 px-3">{t("auto.backupsColStatus")}</th>
+                  <th className="py-2.5 px-3">{t("auto.backupsColCreated")}</th>
+                  <th className="py-2.5 px-3 text-right">{t("auto.colAction")}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border-voxel">
+                {filteredBackups.map((art) => (
+                  <tr key={art.id} className="bg-surface hover:bg-canvas/60">
+                    <td className="py-2.5 px-3">
+                      <div className="font-metric font-bold text-ink break-all">{art.filename}</div>
+                      {art.task_name && (
+                        <div className="text-[11px] text-ink-secondary truncate max-w-[220px]">
+                          {art.task_name}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <VoxelBadge tone="green" mono>
+                          {art.db_engine}
+                        </VoxelBadge>
+                        <span className="font-metric text-[11px] text-ink-secondary truncate max-w-[140px]">
+                          {art.database_name}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <VoxelBadge tone="blue" mono>
+                          {art.destination_type}
+                        </VoxelBadge>
+                        <span className="font-metric text-[11px] text-ink-secondary truncate max-w-[180px]">
+                          {art.destination_label}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 font-metric text-ink-secondary whitespace-nowrap">
+                      <div className="text-ink font-bold">{formatBytesCompact(art.size_bytes)}</div>
+                      {art.sha256 && <div className="text-[10px]">{art.sha256.slice(0, 12)}</div>}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <VoxelBadge
+                        tone={
+                          art.status === "available"
+                            ? "green"
+                            : art.status === "pruned"
+                              ? "neutral"
+                              : "coral"
+                        }
+                        mono
+                      >
+                        {art.status}
+                      </VoxelBadge>
+                    </td>
+                    <td className="py-2.5 px-3 font-metric text-ink-secondary whitespace-nowrap">
+                      {formatJakartaTime(art.created_at, t("common.never"))}
+                    </td>
+                    <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        {art.downloadable && (
+                          <a
+                            href={api.backupDownloadUrl(art.id)}
+                            download={art.filename}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-control text-xs font-bold bg-surface border-[1.5px] border-border-voxel text-ink hover:bg-surface-muted shadow-[0_2px_0_var(--shadow-voxel)]"
+                          >
+                            <Download className="w-3 h-3" />
+                            {t("auto.backupsDownload")}
+                          </a>
+                        )}
+                        <VoxelButton
+                          size="sm"
+                          variant="ghost"
+                          disabled={busyKey === `del-backup:${art.id}`}
+                          onClick={() => void handleDeleteBackup(art)}
+                          aria-label={`Delete backup ${art.filename}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5 text-lava-coral" />
+                        </VoxelButton>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <EmptyState
+            icon={Database}
+            title={t("auto.backupsEmptyTitle")}
+            description={t("auto.backupsEmptyDesc")}
+            actionLabel={t("auto.newBackupTask")}
             onAction={onOpenNewTask}
           />
         )}

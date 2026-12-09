@@ -381,7 +381,18 @@ export function ConnectionsAccess({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2 min-w-0">
                       <span className="font-extrabold text-sm text-ink break-words">{conn.name}</span>
-                      <VoxelBadge tone="blue" mono>
+                      <VoxelBadge
+                        tone={
+                          conn.provider === "database"
+                            ? "green"
+                            : conn.provider === "ssh"
+                              ? "amber"
+                              : conn.provider === "custom_secret"
+                                ? "neutral"
+                                : "blue"
+                        }
+                        mono
+                      >
                         {conn.provider}
                       </VoxelBadge>
                       <VoxelBadge tone={conn.configured ? "green" : "coral"}>

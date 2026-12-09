@@ -18,6 +18,7 @@ from app.models.schemas import (
     TaskCreate,
     TaskPublic,
     TaskRunPublic,
+    TaskTemplatePublic,
     TaskTestRunRequest,
     TaskUpdate,
 )
@@ -33,9 +34,95 @@ from app.models.tables import (
 )
 from app.security.auth import get_current_user
 from app.security.webhooks import generate_webhook_token
+from app.services.backup_engine import get_task_templates
 from app.services.task_engine import format_sse_frame, task_engine
 
 router = APIRouter(tags=["tasks"])
+
+
+def _validate_action_config(action_type: ActionType, action_config: dict[str, Any]) -> None:
+    """Validate action_config requirements for any single or pipeline-step action type."""
+    if action_type == ActionType.shell and not str(action_config.get("command") or "").strip():
+        raise HTTPException(status_code=400, detail="Shell task requires 'command' in action_config")
+    if action_type == ActionType.http and not str(action_config.get("url") or "").strip():
+        raise HTTPException(status_code=400, detail="HTTP task requires 'url' in action_config")
+    if action_type == ActionType.docker and not str(action_config.get("container_name") or "").strip():
+        raise HTTPException(
+            status_code=400, detail="Docker task requires 'container_name' in action_config"
+        )
+    if action_type == ActionType.ssh:
+        if not action_config.get("ssh_connection_id"):
+            raise HTTPException(
+                status_code=400, detail="SSH task requires 'ssh_connection_id' in action_config"
+            )
+        if not str(action_config.get("command") or "").strip():
+            raise HTTPException(
+                status_code=400, detail="SSH task requires 'command' in action_config"
+            )
+        remote_shell = str(action_config.get("remote_shell") or "sh").strip().lower()
+        if remote_shell not in ("sh", "powershell", "cmd"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported SSH remote_shell '{remote_shell}' (allowed: sh, powershell, cmd)",
+            )
+    if action_type == ActionType.db_backup:
+        if not action_config.get("source_connection_id"):
+            raise HTTPException(
+                status_code=400,
+                detail="Database Backup task requires 'source_connection_id' in action_config",
+            )
+        destinations = action_config.get("destinations")
+        if destinations is not None:
+            if not isinstance(destinations, list) or len(destinations) == 0:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Database Backup 'destinations' must include at least one destination",
+                )
+            for idx, dest in enumerate(destinations, start=1):
+                if not isinstance(dest, dict):
+                    raise HTTPException(status_code=400, detail=f"Destination #{idx} must be an object")
+                dtype = str(dest.get("type") or "local").strip().lower()
+                if dtype not in ("local", "rclone", "sftp", "notifier_file"):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Destination #{idx} has unsupported type '{dtype}'",
+                    )
+                if dtype in ("rclone", "sftp", "notifier_file") and not dest.get("connection_id"):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Destination #{idx} ({dtype}) requires a Vault connection",
+                    )
+    if action_type == ActionType.pipeline:
+        steps = action_config.get("steps")
+        if not isinstance(steps, list) or len(steps) == 0:
+            raise HTTPException(
+                status_code=400, detail="Pipeline task requires at least one step in 'steps'"
+            )
+        if len(steps) > 20:
+            raise HTTPException(status_code=400, detail="Pipeline supports at most 20 steps")
+        for idx, step in enumerate(steps, start=1):
+            if not isinstance(step, dict):
+                raise HTTPException(status_code=400, detail=f"Pipeline step #{idx} must be an object")
+            raw_type = str(step.get("action_type") or "").strip().lower()
+            try:
+                step_action = ActionType(raw_type)
+            except ValueError:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Pipeline step #{idx} has unsupported action_type '{raw_type}'",
+                )
+            if step_action == ActionType.pipeline:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Pipeline step #{idx} cannot nest another pipeline",
+                )
+            step_cfg = step.get("action_config")
+            if not isinstance(step_cfg, dict):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Pipeline step #{idx} requires 'action_config' object",
+                )
+            _validate_action_config(step_action, step_cfg)
 
 
 def _validate_task_payload(
@@ -45,14 +132,7 @@ def _validate_task_payload(
     trigger_config: dict[str, Any],
 ) -> None:
     """Validate task action_config and cron syntax before saving."""
-    if action_type == ActionType.shell and not str(action_config.get("command") or "").strip():
-        raise HTTPException(status_code=400, detail="Shell task requires 'command' in action_config")
-    if action_type == ActionType.http and not str(action_config.get("url") or "").strip():
-        raise HTTPException(status_code=400, detail="HTTP task requires 'url' in action_config")
-    if action_type == ActionType.docker and not str(action_config.get("container_name") or "").strip():
-        raise HTTPException(
-            status_code=400, detail="Docker task requires 'container_name' in action_config"
-        )
+    _validate_action_config(action_type, action_config)
 
     if trigger_type == TriggerType.cron:
         cron_expr = str(trigger_config.get("cron_expr") or "").strip()
@@ -105,6 +185,14 @@ def _to_run_public(run: TaskRun) -> TaskRunPublic:
         finished_at=run.finished_at,
         duration_ms=run.duration_ms,
     )
+
+
+@router.get("/api/tasks/templates", response_model=list[TaskTemplatePublic])
+async def list_task_templates(
+    _user: User = Depends(get_current_user),
+) -> list[TaskTemplatePublic]:
+    """Return curated automation starter templates (DB backups, SSH ops, scripts, pipelines)."""
+    return get_task_templates()
 
 
 @router.get("/api/tasks", response_model=list[TaskPublic])

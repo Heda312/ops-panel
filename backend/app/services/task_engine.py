@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shlex
 import signal
 import time
 from collections.abc import AsyncGenerator
@@ -17,11 +18,15 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from sqlmodel import select
 
-from app.config import ensure_deploy_log_dir, get_settings, resolve_deploy_log_dir
+from app.config import (
+    ensure_backup_dir,
+    ensure_deploy_log_dir,
+    get_settings,
+    resolve_deploy_log_dir,
+)
 from app.database import get_session_factory
 from app.models.tables import (
     ActionType,
-    Connection,
     GitHubRepo,
     NotifyOn,
     RunStatus,
@@ -31,13 +36,17 @@ from app.models.tables import (
     TriggerType,
     utcnow,
 )
-from app.security.vault import decrypt_dict
+from app.services.backup_engine import execute_db_backup_action
 from app.services.docker_client import docker_service
 from app.services.host_metrics import host_metrics_collector
 from app.services.notifier import (
     dispatch_notification,
     extract_error_tail_lines,
     notify_owner_channels,
+)
+from app.services.secret_injector import (
+    VaultExecutionContext,
+    normalize_vault_bindings,
 )
 
 MAX_OUTPUT_TAIL_BYTES = 10 * 1024  # Hard cap: 10 KB persisted in SQLite
@@ -569,7 +578,7 @@ class TaskEngine:
         run_id: int,
         action_config: dict[str, Any],
     ) -> tuple[RunStatus, int | None, str]:
-        """Run a shell command with timeout_sec, incremental log flush, and SIGTERM->SIGKILL."""
+        """Run a shell command with Vault secret injection, log redaction, timeout, and SIGTERM->SIGKILL."""
         command = str(action_config.get("command") or "").strip()
         if not command:
             return RunStatus.failed, 1, "Shell task missing 'command' in action_config."
@@ -581,75 +590,432 @@ class TaskEngine:
         except (TypeError, ValueError):
             timeout_sec = 60
 
-        deploy_log_dir = ensure_deploy_log_dir()
-        sub_env = dict(os.environ)
-        sub_env["OPS_RUN_ID"] = str(run_id)
-        sub_env["OPS_DEPLOY_LOG_DIR"] = str(deploy_log_dir)
+        bindings = normalize_vault_bindings(action_config)
+        env_vars = action_config.get("env_vars") if isinstance(action_config.get("env_vars"), dict) else {}
 
-        kwargs: dict[str, Any] = {
-            "stdout": asyncio.subprocess.PIPE,
-            "stderr": asyncio.subprocess.STDOUT,
-            "cwd": cwd,
-            "env": sub_env,
+        async with VaultExecutionContext(vault_bindings=bindings, env_vars=env_vars) as vault_ctx:
+            deploy_log_dir = ensure_deploy_log_dir()
+            backup_dir = ensure_backup_dir()
+            sub_env = dict(os.environ)
+            sub_env.update(vault_ctx.env)
+            sub_env["OPS_RUN_ID"] = str(run_id)
+            sub_env["OPS_DEPLOY_LOG_DIR"] = str(deploy_log_dir)
+            sub_env["OPS_BACKUP_DIR"] = str(backup_dir)
+
+            output_chunks: list[str] = []
+            if vault_ctx.bound_summaries:
+                header = f"[VAULT] Bound secrets: {', '.join(vault_ctx.bound_summaries)}"
+                output_chunks.append(header)
+                self.hub.publish(run_id, {"type": "log", "line": header})
+
+            kwargs: dict[str, Any] = {
+                "stdout": asyncio.subprocess.PIPE,
+                "stderr": asyncio.subprocess.STDOUT,
+                "cwd": cwd,
+                "env": sub_env,
+            }
+            if os.name != "nt":
+                kwargs["start_new_session"] = True
+
+            proc = await asyncio.create_subprocess_shell(command, **kwargs)
+
+            async def _consume() -> None:
+                assert proc.stdout is not None
+                last_flush = time.monotonic()
+                pending_lines = 0
+                while True:
+                    raw_line = await proc.stdout.readline()
+                    if not raw_line:
+                        break
+                    decoded = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                    line = vault_ctx.redact(decoded)
+                    output_chunks.append(line)
+                    self.hub.publish(run_id, {"type": "log", "line": line})
+                    pending_lines += 1
+                    now_ts = time.monotonic()
+                    if pending_lines >= 15 or (now_ts - last_flush) >= 1.5:
+                        await self._persist_partial_output(run_id, "\n".join(output_chunks))
+                        last_flush = now_ts
+                        pending_lines = 0
+
+            reader_task = asyncio.create_task(_consume())
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=float(timeout_sec))
+                await reader_task
+                exit_code = int(proc.returncode or 0)
+                status = RunStatus.success if exit_code == 0 else RunStatus.failed
+                return status, exit_code, vault_ctx.redact("\n".join(output_chunks))
+            except asyncio.TimeoutError:
+                await self._terminate_subprocess(proc)
+                reader_task.cancel()
+                try:
+                    await reader_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+                timeout_msg = f"[TIMEOUT] Command exceeded {timeout_sec}s limit and was terminated."
+                output_chunks.append(timeout_msg)
+                self.hub.publish(run_id, {"type": "log", "line": timeout_msg})
+                return RunStatus.timeout, -9, vault_ctx.redact("\n".join(output_chunks))
+            except asyncio.CancelledError:
+                reader_task.cancel()
+                try:
+                    await reader_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+                if output_chunks:
+                    await self._persist_partial_output(
+                        run_id, vault_ctx.redact("\n".join(output_chunks))
+                    )
+                raise
+
+    @staticmethod
+    def _build_ssh_shell_invocation(
+        remote_shell: str,
+        command: str,
+        cwd: str,
+        env_vars: dict[str, str],
+    ) -> tuple[str, bytes, str]:
+        """Build (remote_shell_cmd, stdin_payload, shell_label) for sh, powershell, or cmd."""
+        shell = (remote_shell or "sh").strip().lower()
+        if shell not in ("sh", "powershell", "cmd"):
+            shell = "sh"
+
+        filtered_env = {
+            k: v
+            for k, v in env_vars.items()
+            if not (k.endswith("_KEY_FILE") or k.endswith("RCLONE_CONFIG"))
         }
-        if os.name != "nt":
-            kwargs["start_new_session"] = True
 
-        proc = await asyncio.create_subprocess_shell(command, **kwargs)
-        output_chunks: list[str] = []
+        if shell == "powershell":
+            lines: list[str] = [
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
+            ]
+            for env_k, env_v in filtered_env.items():
+                safe_k = env_k.replace("'", "''")
+                safe_v = env_v.replace("'", "''")
+                lines.append(f"Set-Item -Path 'Env:{safe_k}' -Value '{safe_v}'")
+            if cwd:
+                safe_cwd = cwd.replace("'", "''")
+                lines.append(f"Set-Location -LiteralPath '{safe_cwd}'")
+            lines.append(command)
+            lines.append("$__ops_ok = $?")
+            lines.append("if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }")
+            lines.append("if (-not $__ops_ok) { exit 1 }")
+            payload = ("\r\n".join(lines) + "\r\n").encode("utf-8")
+            return "powershell -NoProfile -NonInteractive -Command -", payload, "PowerShell"
 
-        async def _consume() -> None:
-            assert proc.stdout is not None
-            last_flush = time.monotonic()
-            pending_lines = 0
-            while True:
-                raw_line = await proc.stdout.readline()
-                if not raw_line:
-                    break
-                line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
-                output_chunks.append(line)
-                self.hub.publish(run_id, {"type": "log", "line": line})
-                pending_lines += 1
-                now_ts = time.monotonic()
-                if pending_lines >= 15 or (now_ts - last_flush) >= 1.5:
-                    await self._persist_partial_output(run_id, "\n".join(output_chunks))
-                    last_flush = now_ts
-                    pending_lines = 0
+        if shell == "cmd":
+            lines = ["@echo off"]
+            for env_k, env_v in filtered_env.items():
+                clean_v = env_v.replace("\r", "").replace("\n", " ").replace('"', '""')
+                lines.append(f'set "{env_k}={clean_v}"')
+            if cwd:
+                clean_cwd = cwd.replace('"', "")
+                lines.append(f'cd /d "{clean_cwd}" || exit %ERRORLEVEL%')
+            lines.append(command)
+            lines.append("exit %ERRORLEVEL%")
+            payload = ("\r\n".join(lines) + "\r\n").encode("utf-8")
+            return "cmd /Q /D", payload, "Windows CMD"
 
-        reader_task = asyncio.create_task(_consume())
+        # Default: POSIX sh (Linux / macOS)
+        lines = []
+        for env_k, env_v in filtered_env.items():
+            lines.append(f"export {env_k}={shlex.quote(env_v)}")
+        if cwd:
+            lines.append(f"cd {shlex.quote(cwd)}")
+        lines.append(command)
+        payload = ("\n".join(lines) + "\n").encode("utf-8")
+        return "sh -s", payload, "POSIX sh"
+
+    async def _execute_ssh(
+        self,
+        run_id: int,
+        action_config: dict[str, Any],
+    ) -> tuple[RunStatus, int | None, str]:
+        """Run a remote command over SSH using a Vault SSH connection, timeout kill & log redaction."""
+        ssh_conn_raw = action_config.get("ssh_connection_id")
+        command = str(action_config.get("command") or "").strip()
+        if not ssh_conn_raw:
+            return RunStatus.failed, 1, "SSH task missing 'ssh_connection_id' in action_config."
+        if not command:
+            return RunStatus.failed, 1, "SSH task missing 'command' in action_config."
+
+        ssh_conn_id = int(ssh_conn_raw)
+        cwd = str(action_config.get("cwd") or "").strip()
+        remote_shell = str(action_config.get("remote_shell") or "sh").strip().lower()
+        if remote_shell not in ("sh", "powershell", "cmd"):
+            return (
+                RunStatus.failed,
+                1,
+                f"Unsupported SSH remote_shell '{remote_shell}' (allowed: sh, powershell, cmd).",
+            )
+        raw_timeout = action_config.get("timeout_sec", 120)
         try:
-            await asyncio.wait_for(proc.wait(), timeout=float(timeout_sec))
-            await reader_task
-            exit_code = int(proc.returncode or 0)
-            status = RunStatus.success if exit_code == 0 else RunStatus.failed
-            return status, exit_code, "\n".join(output_chunks)
-        except asyncio.TimeoutError:
-            await self._terminate_subprocess(proc)
-            reader_task.cancel()
+            timeout_sec = max(1, min(int(raw_timeout), 3600))
+        except (TypeError, ValueError):
+            timeout_sec = 120
+
+        bindings = normalize_vault_bindings(action_config)
+        env_vars = action_config.get("env_vars") if isinstance(action_config.get("env_vars"), dict) else {}
+
+        async with VaultExecutionContext(
+            vault_bindings=bindings,
+            env_vars=env_vars,
+            extra_connection_ids=[ssh_conn_id],
+        ) as vault_ctx:
+            output_chunks: list[str] = []
+            remote_shell_cmd, stdin_payload, shell_label = self._build_ssh_shell_invocation(
+                remote_shell=remote_shell,
+                command=command,
+                cwd=cwd,
+                env_vars=vault_ctx.env,
+            )
             try:
-                await reader_task
-            except (asyncio.CancelledError, Exception):
-                pass
-            timeout_msg = f"[TIMEOUT] Command exceeded {timeout_sec}s limit and was terminated."
-            output_chunks.append(timeout_msg)
-            self.hub.publish(run_id, {"type": "log", "line": timeout_msg})
-            return RunStatus.timeout, -9, "\n".join(output_chunks)
-        except asyncio.CancelledError:
-            reader_task.cancel()
+                ssh_argv, ssh_env, target_label = vault_ctx.prepare_ssh_command(
+                    ssh_conn_id, remote_shell_cmd
+                )
+            except Exception as exc:
+                msg = vault_ctx.redact(f"[SSH ERROR] {exc}")
+                self.hub.publish(run_id, {"type": "log", "line": msg})
+                return RunStatus.failed, 1, msg
+
+            connect_line = (
+                f"[SSH] Executing remote command on {target_label} via {shell_label} "
+                f"(timeout {timeout_sec}s)"
+            )
+            output_chunks.append(connect_line)
+            self.hub.publish(run_id, {"type": "log", "line": connect_line})
+            if vault_ctx.bound_summaries:
+                header = f"[VAULT] Bound secrets: {', '.join(vault_ctx.bound_summaries)}"
+                output_chunks.append(header)
+                self.hub.publish(run_id, {"type": "log", "line": header})
+
+            sub_env = {**os.environ, **ssh_env}
+            kwargs: dict[str, Any] = {
+                "stdin": asyncio.subprocess.PIPE,
+                "stdout": asyncio.subprocess.PIPE,
+                "stderr": asyncio.subprocess.STDOUT,
+                "env": sub_env,
+            }
+            if os.name != "nt":
+                kwargs["start_new_session"] = True
+
+            proc = await asyncio.create_subprocess_exec(*ssh_argv, **kwargs)
+            assert proc.stdin is not None
+            proc.stdin.write(stdin_payload)
+            await proc.stdin.drain()
+            proc.stdin.close()
+
+            async def _consume() -> None:
+                assert proc.stdout is not None
+                last_flush = time.monotonic()
+                pending_lines = 0
+                while True:
+                    raw_line = await proc.stdout.readline()
+                    if not raw_line:
+                        break
+                    decoded = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                    line = vault_ctx.redact(decoded)
+                    output_chunks.append(line)
+                    self.hub.publish(run_id, {"type": "log", "line": line})
+                    pending_lines += 1
+                    now_ts = time.monotonic()
+                    if pending_lines >= 15 or (now_ts - last_flush) >= 1.5:
+                        await self._persist_partial_output(run_id, "\n".join(output_chunks))
+                        last_flush = now_ts
+                        pending_lines = 0
+
+            reader_task = asyncio.create_task(_consume())
             try:
+                await asyncio.wait_for(proc.wait(), timeout=float(timeout_sec))
                 await reader_task
-            except (asyncio.CancelledError, Exception):
-                pass
-            if output_chunks:
-                await self._persist_partial_output(run_id, "\n".join(output_chunks))
-            raise
+                exit_code = int(proc.returncode or 0)
+                status = RunStatus.success if exit_code == 0 else RunStatus.failed
+                return status, exit_code, vault_ctx.redact("\n".join(output_chunks))
+            except asyncio.TimeoutError:
+                await self._terminate_subprocess(proc)
+                reader_task.cancel()
+                try:
+                    await reader_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+                timeout_msg = f"[TIMEOUT] SSH command exceeded {timeout_sec}s limit and was terminated."
+                output_chunks.append(timeout_msg)
+                self.hub.publish(run_id, {"type": "log", "line": timeout_msg})
+                return RunStatus.timeout, -9, vault_ctx.redact("\n".join(output_chunks))
+            except asyncio.CancelledError:
+                reader_task.cancel()
+                try:
+                    await reader_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+                if output_chunks:
+                    await self._persist_partial_output(
+                        run_id, vault_ctx.redact("\n".join(output_chunks))
+                    )
+                raise
+
+    async def _execute_db_backup(
+        self,
+        run_id: int,
+        task_id: int | None,
+        action_label: str,
+        action_config: dict[str, Any],
+    ) -> tuple[RunStatus, int | None, str]:
+        """Run a guided Database Backup action with live SSE streaming and artifact cataloging."""
+
+        def _publish(line: str) -> None:
+            self.hub.publish(run_id, {"type": "log", "line": line})
+
+        return await execute_db_backup_action(
+            run_id=run_id,
+            task_id=task_id,
+            task_name=action_label,
+            action_config=action_config,
+            publish_line=_publish,
+        )
+
+    async def _execute_pipeline(
+        self,
+        run_id: int,
+        task_id: int | None,
+        action_label: str,
+        action_config: dict[str, Any],
+    ) -> tuple[RunStatus, int | None, str]:
+        """Execute a multi-step automation pipeline sequentially with shared Vault bindings & timeout."""
+        steps = action_config.get("steps")
+        if not isinstance(steps, list) or len(steps) == 0:
+            return RunStatus.failed, 1, "Pipeline task requires a non-empty 'steps' array."
+
+        raw_timeout = action_config.get("timeout_sec", 600)
+        try:
+            total_timeout = max(5, min(int(raw_timeout), 3600))
+        except (TypeError, ValueError):
+            total_timeout = 600
+
+        shared_bindings = normalize_vault_bindings(action_config)
+        shared_env = (
+            dict(action_config.get("env_vars"))
+            if isinstance(action_config.get("env_vars"), dict)
+            else {}
+        )
+
+        deadline = time.monotonic() + float(total_timeout)
+        combined_lines: list[str] = []
+        any_failed = False
+        timed_out = False
+        last_exit = 0
+
+        for idx, raw_step in enumerate(steps, start=1):
+            if not isinstance(raw_step, dict):
+                continue
+            step_name = str(raw_step.get("name") or f"Step {idx}").strip()
+            step_type_raw = str(raw_step.get("action_type") or "").strip().lower()
+            continue_on_error = bool(raw_step.get("continue_on_error", False))
+            step_cfg = (
+                dict(raw_step.get("action_config"))
+                if isinstance(raw_step.get("action_config"), dict)
+                else {}
+            )
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 1.0:
+                msg = f"[TIMEOUT] Pipeline exceeded total {total_timeout}s limit before '{step_name}'."
+                combined_lines.append(msg)
+                self.hub.publish(run_id, {"type": "log", "line": msg})
+                timed_out = True
+                last_exit = -9
+                break
+
+            # Inherit pipeline-level Vault bindings & env vars unless overridden by step
+            if shared_bindings:
+                step_bindings = normalize_vault_bindings(step_cfg)
+                merged_bindings = [*shared_bindings, *step_bindings]
+                step_cfg["vault_bindings"] = merged_bindings
+            if shared_env:
+                step_env = dict(shared_env)
+                if isinstance(step_cfg.get("env_vars"), dict):
+                    step_env.update(step_cfg["env_vars"])
+                step_cfg["env_vars"] = step_env
+
+            # Cap per-step timeout to remaining pipeline budget
+            step_timeout_raw = step_cfg.get("timeout_sec")
+            try:
+                step_timeout = int(step_timeout_raw) if step_timeout_raw is not None else int(remaining)
+            except (TypeError, ValueError):
+                step_timeout = int(remaining)
+            step_cfg["timeout_sec"] = max(1, min(step_timeout, int(remaining)))
+
+            banner = f"=== [Step {idx}/{len(steps)}] {step_name} ({step_type_raw}) ==="
+            combined_lines.append(banner)
+            self.hub.publish(run_id, {"type": "log", "line": banner})
+
+            try:
+                step_action = ActionType(step_type_raw)
+            except ValueError:
+                step_status, step_code, step_out = (
+                    RunStatus.failed,
+                    1,
+                    f"Unsupported pipeline step action_type '{step_type_raw}'",
+                )
+                self.hub.publish(run_id, {"type": "log", "line": step_out})
+            else:
+                if step_action == ActionType.pipeline:
+                    step_status, step_code, step_out = (
+                        RunStatus.failed,
+                        1,
+                        "Nested pipeline steps are not allowed.",
+                    )
+                    self.hub.publish(run_id, {"type": "log", "line": step_out})
+                elif step_action == ActionType.shell:
+                    step_status, step_code, step_out = await self._execute_shell(run_id, step_cfg)
+                elif step_action == ActionType.http:
+                    step_status, step_code, step_out = await self._execute_http(run_id, step_cfg)
+                elif step_action == ActionType.docker:
+                    step_status, step_code, step_out = await self._execute_docker(run_id, step_cfg)
+                elif step_action == ActionType.ssh:
+                    step_status, step_code, step_out = await self._execute_ssh(run_id, step_cfg)
+                elif step_action == ActionType.db_backup:
+                    step_status, step_code, step_out = await self._execute_db_backup(
+                        run_id, task_id, f"{action_label} / {step_name}", step_cfg
+                    )
+                else:
+                    step_status, step_code, step_out = (
+                        RunStatus.failed,
+                        1,
+                        f"Unknown step action_type '{step_action}'",
+                    )
+
+            if step_out:
+                combined_lines.append(step_out)
+            footer = f"--- [Step {idx}/{len(steps)} {step_status.value.upper()}] exit={step_code} ---"
+            combined_lines.append(footer)
+            self.hub.publish(run_id, {"type": "log", "line": footer})
+            await self._persist_partial_output(run_id, "\n".join(combined_lines))
+
+            if step_status == RunStatus.timeout:
+                timed_out = True
+                last_exit = step_code if step_code is not None else -9
+                if not continue_on_error:
+                    break
+            elif step_status != RunStatus.success:
+                any_failed = True
+                last_exit = step_code if step_code is not None else 1
+                if not continue_on_error:
+                    break
+
+        if timed_out:
+            return RunStatus.timeout, last_exit, "\n".join(combined_lines)
+        if any_failed:
+            return RunStatus.failed, last_exit, "\n".join(combined_lines)
+        return RunStatus.success, 0, "\n".join(combined_lines)
 
     async def _execute_http(
         self,
         run_id: int,
         action_config: dict[str, Any],
     ) -> tuple[RunStatus, int | None, str]:
-        """Execute an HTTP request task with optional Connections Vault credential injection."""
+        """Execute an HTTP request task with Connections Vault secret injection & log redaction."""
         method = str(action_config.get("method") or "GET").upper()
         url = str(action_config.get("url") or "").strip()
         if not url:
@@ -662,53 +1028,74 @@ class TaskEngine:
 
         body = action_config.get("body")
         conn_id = action_config.get("connection_id")
-        vault_secrets: dict[str, str] = {}
-        if conn_id:
-            factory = get_session_factory()
-            async with factory() as db:
-                conn = await db.get(Connection, int(conn_id))
-                if conn is not None:
-                    decrypted = decrypt_dict(conn.config_encrypted)
-                    vault_secrets = {str(k): str(v) for k, v in decrypted.items() if v is not None}
-                    token = (
-                        vault_secrets.get("token")
-                        or vault_secrets.get("api_key")
-                        or vault_secrets.get("secret")
-                    )
-                    if token and "Authorization" not in headers:
-                        headers["Authorization"] = f"Bearer {token}"
+        bindings = normalize_vault_bindings(action_config)
+        env_vars = action_config.get("env_vars") if isinstance(action_config.get("env_vars"), dict) else {}
+        extra_ids = [int(conn_id)] if conn_id else []
 
-        # Template substitution {{vault.<key>}} in URL/headers without leaking secrets to logs
-        resolved_url = url
-        resolved_headers = dict(headers)
-        for k, v in vault_secrets.items():
-            placeholder = f"{{{{vault.{k}}}}}"
-            resolved_url = resolved_url.replace(placeholder, v)
-            resolved_headers = {hk: hv.replace(placeholder, v) for hk, hv in resolved_headers.items()}
+        async with VaultExecutionContext(
+            vault_bindings=bindings,
+            env_vars=env_vars,
+            extra_connection_ids=extra_ids,
+        ) as vault_ctx:
+            vault_secrets: dict[str, str] = {}
+            if conn_id and int(conn_id) in vault_ctx.connections:
+                _conn, decrypted = vault_ctx.connections[int(conn_id)]
+                vault_secrets = {
+                    str(k): str(v)
+                    for k, v in decrypted.items()
+                    if v is not None and not isinstance(v, (dict, list))
+                }
+                token = (
+                    vault_secrets.get("token")
+                    or vault_secrets.get("api_key")
+                    or vault_secrets.get("secret")
+                )
+                if token and "Authorization" not in headers:
+                    headers["Authorization"] = f"Bearer {token}"
 
-        timeout_sec = max(1, min(int(action_config.get("timeout_sec", 30)), 300))
-        self.hub.publish(run_id, {"type": "log", "line": f"-> {method} {url}"})
+            # Template substitution {{vault.<key>}}, {{vault.<id>.<key>}}, {{env.<KEY>}}
+            resolved_url = vault_ctx.render_template(url)
+            resolved_headers = {hk: vault_ctx.render_template(hv) for hk, hv in headers.items()}
+            for k, v in vault_secrets.items():
+                placeholder = f"{{{{vault.{k}}}}}"
+                resolved_url = resolved_url.replace(placeholder, v)
+                resolved_headers = {
+                    hk: hv.replace(placeholder, v) for hk, hv in resolved_headers.items()
+                }
 
-        try:
-            async with httpx.AsyncClient(timeout=float(timeout_sec), follow_redirects=True) as client:
-                if isinstance(body, (dict, list)):
-                    resp = await client.request(method, resolved_url, headers=resolved_headers, json=body)
-                elif isinstance(body, str) and body.strip():
-                    resp = await client.request(method, resolved_url, headers=resolved_headers, content=body)
-                else:
-                    resp = await client.request(method, resolved_url, headers=resolved_headers)
+            resolved_body = body
+            if isinstance(body, str) and body.strip():
+                resolved_body = vault_ctx.render_template(body)
+                for k, v in vault_secrets.items():
+                    resolved_body = resolved_body.replace(f"{{{{vault.{k}}}}}", v)
 
-            preview = resp.text[:4000]
-            out = f"HTTP {resp.status_code}\n{preview}"
-            self.hub.publish(run_id, {"type": "log", "line": f"<- HTTP {resp.status_code}"})
-            if preview:
-                self.hub.publish(run_id, {"type": "log", "line": preview[:1200]})
-            ok = 200 <= resp.status_code < 400
-            return (RunStatus.success if ok else RunStatus.failed), resp.status_code, out
-        except Exception as exc:
-            msg = f"HTTP request failed: {exc}"
-            self.hub.publish(run_id, {"type": "log", "line": msg})
-            return RunStatus.failed, 1, msg
+            timeout_sec = max(1, min(int(action_config.get("timeout_sec", 30)), 300))
+            self.hub.publish(run_id, {"type": "log", "line": f"-> {method} {vault_ctx.redact(url)}"})
+
+            try:
+                async with httpx.AsyncClient(timeout=float(timeout_sec), follow_redirects=True) as client:
+                    if isinstance(resolved_body, (dict, list)):
+                        resp = await client.request(
+                            method, resolved_url, headers=resolved_headers, json=resolved_body
+                        )
+                    elif isinstance(resolved_body, str) and resolved_body.strip():
+                        resp = await client.request(
+                            method, resolved_url, headers=resolved_headers, content=resolved_body
+                        )
+                    else:
+                        resp = await client.request(method, resolved_url, headers=resolved_headers)
+
+                preview = vault_ctx.redact(resp.text[:4000])
+                out = f"HTTP {resp.status_code}\n{preview}"
+                self.hub.publish(run_id, {"type": "log", "line": f"<- HTTP {resp.status_code}"})
+                if preview:
+                    self.hub.publish(run_id, {"type": "log", "line": preview[:1200]})
+                ok = 200 <= resp.status_code < 400
+                return (RunStatus.success if ok else RunStatus.failed), resp.status_code, out
+            except Exception as exc:
+                msg = vault_ctx.redact(f"HTTP request failed: {exc}")
+                self.hub.publish(run_id, {"type": "log", "line": msg})
+                return RunStatus.failed, 1, msg
 
     async def _execute_docker(
         self,
@@ -777,6 +1164,7 @@ class TaskEngine:
         notify_on: NotifyOn,
         triggered_by: TriggeredBy,
         post_restart_container: str | None = None,
+        task_id: int | None = None,
     ) -> TaskRun:
         """Execute task action, persist output tail (<=10KB), publish SSE done, and dispatch alerts."""
         t0 = time.perf_counter()
@@ -798,6 +1186,16 @@ class TaskEngine:
                 run_status, exit_code, raw_output = await self._execute_http(run_id, action_config)
             elif action_type == ActionType.docker:
                 run_status, exit_code, raw_output = await self._execute_docker(run_id, action_config)
+            elif action_type == ActionType.ssh:
+                run_status, exit_code, raw_output = await self._execute_ssh(run_id, action_config)
+            elif action_type == ActionType.db_backup:
+                run_status, exit_code, raw_output = await self._execute_db_backup(
+                    run_id, task_id, action_label, action_config
+                )
+            elif action_type == ActionType.pipeline:
+                run_status, exit_code, raw_output = await self._execute_pipeline(
+                    run_id, task_id, action_label, action_config
+                )
             else:
                 run_status, exit_code, raw_output = RunStatus.failed, 1, f"Unknown action_type {action_type}"
 
@@ -951,6 +1349,7 @@ class TaskEngine:
                 notifier_connection_ids=list(task.notifier_connection_ids),
                 notify_on=task.notify_on,
                 triggered_by=triggered_by,
+                task_id=task.id,
             )
 
         if wait:

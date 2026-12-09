@@ -153,7 +153,34 @@ export type ConnectionProvider =
   | "telegram"
   | "discord"
   | "hermes_webhook"
-  | "generic_http";
+  | "generic_http"
+  | "database"
+  | "ssh"
+  | "rclone_remote"
+  | "custom_secret";
+
+export type TaskActionType = "shell" | "http" | "docker" | "ssh" | "db_backup" | "pipeline";
+
+export interface VaultBindingItem {
+  connection_id: number;
+  prefix?: string;
+}
+
+export interface BackupDestinationConfig {
+  type: "local" | "rclone" | "sftp" | "notifier_file";
+  path?: string;
+  connection_id?: number | null;
+  remote_path?: string;
+  use_rsync?: boolean;
+  max_size_mb?: number;
+}
+
+export interface PipelineStepConfig {
+  name: string;
+  action_type: Exclude<TaskActionType, "pipeline">;
+  continue_on_error?: boolean;
+  action_config: Record<string, unknown>;
+}
 
 export interface ConnectionItem {
   id: number;
@@ -169,7 +196,7 @@ export interface TaskItem {
   id: number;
   name: string;
   description: string;
-  action_type: "shell" | "http" | "docker";
+  action_type: TaskActionType;
   action_config: Record<string, unknown>;
   trigger_type: "manual" | "cron" | "webhook" | "system_event";
   trigger_config: Record<string, unknown>;
@@ -181,6 +208,48 @@ export interface TaskItem {
   created_at: string;
   updated_at: string;
   webhook_token_once?: string | null;
+}
+
+export interface BackupArtifactItem {
+  id: number;
+  task_id: number | null;
+  task_run_id: number | null;
+  task_name: string;
+  db_engine: string;
+  database_name: string;
+  filename: string;
+  destination_type: "local" | "rclone" | "sftp" | "notifier_file" | string;
+  destination_label: string;
+  storage_path: string;
+  size_bytes: number;
+  sha256: string;
+  status: "available" | "pruned" | "deleted" | "failed" | string;
+  downloadable: boolean;
+  created_at: string;
+}
+
+export interface TaskTemplateItem {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  action_type: TaskActionType;
+  action_config: Record<string, unknown>;
+  trigger_type: "manual" | "cron" | "webhook" | "system_event";
+  trigger_config: Record<string, unknown>;
+  recommended_providers: string[];
+}
+
+export interface RuntimeToolInfo {
+  name: string;
+  available: boolean;
+  path: string | null;
+  purpose: string;
+}
+
+export interface RuntimeToolsResponse {
+  backup_dir: string;
+  tools: RuntimeToolInfo[];
 }
 
 export interface TaskRunItem {

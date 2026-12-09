@@ -15,9 +15,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.config import ensure_deploy_log_dir, get_settings
+from app.config import ensure_backup_dir, ensure_deploy_log_dir, get_settings
 from app.database import create_db_and_tables, dispose_engine, get_session_factory, init_engine
-from app.routers import agent, auth, containers, github, hooks, monitors, system, tasks, vault
+from app.routers import agent, auth, backups, containers, github, hooks, monitors, system, tasks, vault
 from app.security.auth import bootstrap_admin_user
 from app.services.github_ops import sync_all_github_repos_background
 from app.services.host_metrics import resolve_effective_lan_ip
@@ -25,7 +25,7 @@ from app.services.monitor_runner import run_due_monitors, set_monitor_alert_call
 from app.services.notifier import handle_monitor_down_alert
 from app.services.task_engine import task_engine
 
-scheduler = AsyncIOScheduler(timezone="UTC")
+scheduler = AsyncIOScheduler(timezone=get_settings().tz)
 BOOT_ID = secrets.token_hex(8)
 ENTRY_SCRIPT_PATTERN = re.compile(r'<script[^>]+src="(/assets/[^"]+\.js)"')
 NO_CACHE_HEADERS = {
@@ -67,6 +67,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     """Initialize SQLite WAL DB, bootstrap initial admin, and manage background scheduler."""
     settings = get_settings()
     ensure_deploy_log_dir(settings)
+    ensure_backup_dir(settings)
     init_engine()
     await create_db_and_tables()
     factory = get_session_factory()
@@ -177,6 +178,7 @@ def create_app() -> FastAPI:
     app.include_router(monitors.router)
     app.include_router(vault.router)
     app.include_router(tasks.router)
+    app.include_router(backups.router)
     app.include_router(github.router)
     app.include_router(hooks.router)
     app.include_router(agent.router)

@@ -145,7 +145,33 @@ async def update_connection(
         existing = decrypt_dict(conn.config_encrypted)
         merged = dict(existing)
         for key, val in body.config.items():
-            if val is not None and str(val).strip() != "":
+            if key == "remove_secret_keys" and isinstance(val, list):
+                existing_secrets = dict(merged.get("secrets") or {})
+                for rm_k in val:
+                    existing_secrets.pop(str(rm_k), None)
+                merged["secrets"] = existing_secrets
+                continue
+            if key == "secrets" and isinstance(val, dict):
+                existing_secrets = dict(merged.get("secrets") or {})
+                for sk, sv in val.items():
+                    sk_clean = str(sk).strip()
+                    if not sk_clean:
+                        continue
+                    if sv is None:
+                        existing_secrets.pop(sk_clean, None)
+                    elif str(sv).strip() != "":
+                        existing_secrets[sk_clean] = str(sv)
+                merged["secrets"] = existing_secrets
+                continue
+            if val is None and key in (
+                "ssh_connection_id",
+                "extra_args",
+                "base_path",
+                "env_prefix",
+                "description",
+            ):
+                merged.pop(key, None)
+            elif val is not None and str(val).strip() != "":
                 merged[key] = val
         conn.config_encrypted = encrypt_dict(merged)
 

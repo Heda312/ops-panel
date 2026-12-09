@@ -21,6 +21,10 @@ class ConnectionProvider(str, Enum):
     discord = "discord"
     hermes_webhook = "hermes_webhook"
     generic_http = "generic_http"
+    database = "database"
+    ssh = "ssh"
+    rclone_remote = "rclone_remote"
+    custom_secret = "custom_secret"
 
 
 class CheckType(str, Enum):
@@ -38,6 +42,9 @@ class ActionType(str, Enum):
     shell = "shell"
     http = "http"
     docker = "docker"
+    ssh = "ssh"
+    db_backup = "db_backup"
+    pipeline = "pipeline"
 
 
 class TriggerType(str, Enum):
@@ -263,3 +270,38 @@ class ServiceConfig(SQLModel, table=True):
     display_name: str | None = Field(default=None, max_length=120)
     group_name: str | None = Field(default=None, max_length=80)
     updated_at: datetime = Field(default_factory=utcnow)
+
+
+class BackupArtifact(SQLModel, table=True):
+    """Metadata catalog of database/file backups produced by Dynamic Tasks."""
+
+    __tablename__ = "backup_artifacts"
+
+    id: int | None = Field(default=None, primary_key=True)
+    task_id: int | None = Field(
+        default=None,
+        sa_column=Column(
+            Integer,
+            ForeignKey("tasks.id", ondelete="SET NULL"),
+            nullable=True,
+        ),
+    )
+    task_run_id: int | None = Field(
+        default=None,
+        sa_column=Column(
+            Integer,
+            ForeignKey("task_runs.id", ondelete="SET NULL"),
+            nullable=True,
+        ),
+    )
+    task_name: str = Field(default="", max_length=120)
+    db_engine: str = Field(default="unknown", max_length=32)
+    database_name: str = Field(default="", max_length=256)
+    filename: str = Field(max_length=256)
+    destination_type: str = Field(default="local", max_length=32)
+    destination_label: str = Field(default="", max_length=256)
+    storage_path: str = Field(default="", max_length=1024)
+    size_bytes: int = Field(default=0)
+    sha256: str = Field(default="", max_length=64)
+    status: str = Field(default="available", max_length=32)
+    created_at: datetime = Field(default_factory=utcnow)

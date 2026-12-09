@@ -73,7 +73,7 @@ Aktifkan `PRAGMA journal_mode=WAL;` dan `PRAGMA foreign_keys=ON;` pada saat inis
 3. **`connections`** *(Connections Vault Terenkripsi)*
    - `id` (INT PK)
    - `name` (TEXT NOT NULL)
-   - `provider` (ENUM: `github`, `telegram`, `discord`, `hermes_webhook`, `generic_http`)
+   - `provider` (ENUM: `github`, `telegram`, `discord`, `hermes_webhook`, `generic_http`, `database`, `ssh`, `rclone_remote`, `custom_secret`)
    - `config_encrypted` (TEXT NOT NULL — JSON terenkripsi Fernet)
    - `created_at` (DATETIME)
    - `updated_at` (DATETIME)
@@ -112,8 +112,8 @@ Aktifkan `PRAGMA journal_mode=WAL;` dan `PRAGMA foreign_keys=ON;` pada saat inis
    - `id` (INT PK)
    - `name` (TEXT NOT NULL)
    - `description` (TEXT DEFAULT `""`)
-   - `action_type` (ENUM: `shell`, `http`, `docker`)
-   - `action_config` (JSON NOT NULL — `{command, cwd, timeout_sec}` | `{method, url, headers, body, connection_id}` | `{container_name, operation}`)
+   - `action_type` (ENUM: `shell`, `http`, `docker`, `ssh`, `db_backup`, `pipeline`)
+   - `action_config` (JSON NOT NULL — `{command, cwd, timeout_sec, vault_bindings, env_vars}` | `{method, url, headers, body, connection_id}` | `{container_name, operation}` | `{ssh_connection_id, command, cwd, timeout_sec}` | `{source_connection_id, execution_mode, destinations, compression, retention_keep_last, retention_max_days}` | `{steps, vault_bindings, env_vars, timeout_sec}`)
    - `trigger_type` (ENUM: `manual`, `cron`, `webhook`, `system_event`)
    - `trigger_config` (JSON DEFAULT `{}` — `{cron_expr}` | `{webhook_token_hash}` | `{event_type, threshold}`)
    - `notifier_connection_ids` (JSON ARRAY OF INT DEFAULT `[]`)
@@ -146,6 +146,14 @@ Aktifkan `PRAGMA journal_mode=WAL;` dan `PRAGMA foreign_keys=ON;` pada saat inis
    - `created_at` (DATETIME)
    - `resolved_at` (DATETIME NULL)
 
+9. **`backup_artifacts`** *(Katalog File & Status Backup Database)*
+   - `id` (INT PK)
+   - `task_id` (INT FK NULL -> `tasks.id`)
+   - `task_run_id` (INT FK NULL -> `task_runs.id`)
+   - `task_name`, `db_engine`, `database_name`, `filename`
+   - `destination_type` (`local`, `rclone`, `sftp`, `notifier_file`), `destination_label`, `storage_path`
+   - `size_bytes`, `sha256`, `status` (`available`, `pruned`, `deleted`), `created_at`
+
 ---
 
 ## 4. Functional Modules Specification
@@ -172,11 +180,14 @@ Aktifkan `PRAGMA journal_mode=WAL;` dan `PRAGMA foreign_keys=ON;` pada saat inis
 
 ### Module B: Dynamic Task Engine (Zero Hardcode via UI)
 1. **Hot-Reload CRUD:** Setiap perubahan task tipe `cron` dari UI langsung meng-update job di `APScheduler` in-memory tanpa restart container.
-2. **3 Tipe Action:**
-   - `shell`: Jalankan command/script via `asyncio.subprocess` dengan `timeout_sec` wajib (default 60s). Kill proses (`SIGTERM` -> `SIGKILL`) bila melewati batas waktu.
+2. **6 Tipe Action + Universal Vault Injection & Log Redaction:**
+   - `shell`: Jalankan command/script via `asyncio.subprocess` dengan `timeout_sec` wajib (default 60s), injeksi multi-connection dari *Connections Vault* sebagai env var / file kunci sementara `0600`, custom `env_vars`, serta redaksi rahasia real-time di SSE & Audit Log. Kill proses (`SIGTERM` -> `SIGKILL`) bila melewati batas waktu.
    - `http`: Generic HTTP client (`GET/POST/PUT/DELETE`) dengan header/body custom dan injeksi rahasia dari *Connections Vault*.
    - `docker`: Pilih container dari dropdown auto-discovery dan jalankan `restart`/`start`/`stop`.
-3. **Test Run Live Stream:** Form `+ New Task` wajib menyediakan tombol **Test Run** yang men-stream stdout/stderr secara real-time via SSE.
+   - `ssh`: Jalankan command/script jarak jauh di server Linux/VPS eksternal via OpenSSH dengan kredensial terenkripsi di Vault, timeout wajib, dan redaksi log.
+   - `db_backup`: Guided Database Backup untuk **PostgreSQL** (`pg_dump`), **MySQL/MariaDB** (`mysqldump`/`mariadb-dump`), dan **SQLite** (lokal atomik atau remote via SSH) ke multi-destinasi (**Local/NAS `/backups`**, **Cloud via `rclone`**, **Remote SFTP/rsync**, dan **Telegram/Discord/Webhook file**) lengkap dengan **Retention Policy** (`keep_last` / `max_days`), checksum SHA-256, dan **Backup Artifacts Viewer** (download/hapus dari UI).
+   - `pipeline`: Rangkai multi-step otomasi berurutan dalam satu task (`db_backup` -> `shell`/`ssh`/`http`/`docker`) dengan shared Vault bindings, total timeout, dan opsi `continue_on_error`.
+3. **Templates & Test Run Live Stream:** Form `+ New Task` menyediakan **Starter Templates** siap kustomisasi dan tombol **Test Run** yang men-stream stdout/stderr secara real-time via SSE.
 4. **Smart Alerting:** Jika container mati/unhealthy, monitor LAN down, disk melewati threshold (mis. 85%), atau cron gagal, kirim notifikasi ke Notifier terpilih **disertai 10–15 baris log error terakhir**.
 
 ### Module C: GitHub Automation (Mini Git-Ops)
@@ -227,8 +238,9 @@ Aktifkan `PRAGMA journal_mode=WAL;` dan `PRAGMA foreign_keys=ON;` pada saat inis
 - `GET /api/containers/{name}/logs/stream?tail=200&level=all` *(SSE)*
 - `POST /api/containers/{name}/{action}` *(`start`, `stop`, `restart`)*
 - `GET/POST/PUT/DELETE /api/monitors`
-- `GET/POST/PUT/DELETE /api/tasks`
+- `GET/POST/PUT/DELETE /api/tasks` | `GET /api/tasks/templates`
 - `POST /api/tasks/{id}/run` | `GET /api/task-runs/{run_id}/stream` *(SSE)* | `GET /api/task-runs`
+- `GET /api/backups` | `GET /api/backups/tools` | `GET /api/backups/{id}/download` | `DELETE /api/backups/{id}`
 - `GET/POST/DELETE /api/github/repos` | `POST /api/github/repos/{id}/sync`
 - `GET/POST/PATCH /api/github/repos/{id}/issues` | `POST /api/github/repos/{id}/actions/rerun`
 - `GET/POST/PUT/DELETE /api/connections` | `POST /api/connections/{id}/test`

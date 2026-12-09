@@ -300,3 +300,46 @@ class ServiceConfigPublic(BaseModel):
     group_name: str | None = None
     has_override: bool = False
     updated_at: datetime | None = None
+
+
+# --- Backup Artifacts, Templates & Runtime Tools ---
+class BackupArtifactPublic(BaseModel):
+    id: int
+    task_id: int | None
+    task_run_id: int | None
+    task_name: str
+    db_engine: str
+    database_name: str
+    filename: str
+    destination_type: str
+    destination_label: str
+    storage_path: str
+    size_bytes: int
+    sha256: str
+    status: str
+    downloadable: bool = False
+    created_at: datetime
+
+
+class TaskTemplatePublic(BaseModel):
+    id: str
+    name: str
+    category: str
+    description: str
+    action_type: ActionType
+    action_config: dict[str, Any]
+    trigger_type: TriggerType
+    trigger_config: dict[str, Any]
+    recommended_providers: list[str] = Field(default_factory=list)
+
+
+class RuntimeToolInfo(BaseModel):
+    name: str
+    available: bool
+    path: str | None = None
+    purpose: str
+
+
+class RuntimeToolsResponse(BaseModel):
+    backup_dir: str
+    tools: list[RuntimeToolInfo]

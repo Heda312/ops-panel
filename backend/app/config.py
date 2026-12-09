@@ -28,6 +28,7 @@ class Settings(BaseSettings):
 
     database_url: str = "sqlite+aiosqlite:///./data/panel.db"
     deploy_log_dir: str = ""
+    backup_dir: str = ""
 
     vault_master_key: str = ""
     session_secret: str = ""
@@ -94,3 +95,27 @@ def ensure_deploy_log_dir(settings: Settings | None = None) -> Path:
     except OSError:
         pass
     return log_dir
+
+
+def resolve_backup_dir(settings: Settings | None = None) -> Path:
+    """Resolve the local backup root directory (explicit BACKUP_DIR or sibling of DB dir)."""
+    cfg = settings or get_settings()
+    if cfg.backup_dir.strip():
+        return Path(cfg.backup_dir.strip())
+
+    prefix = "sqlite+aiosqlite:///"
+    if cfg.database_url.startswith(prefix):
+        raw_path = cfg.database_url[len(prefix) :]
+        if raw_path != ":memory:" and not raw_path.startswith("file:"):
+            return Path(raw_path).parent / "backups"
+    return Path("./backups")
+
+
+def ensure_backup_dir(settings: Settings | None = None) -> Path:
+    """Ensure the local backup storage directory exists."""
+    bdir = resolve_backup_dir(settings)
+    try:
+        bdir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return bdir

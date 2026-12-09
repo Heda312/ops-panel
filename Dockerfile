@@ -16,13 +16,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PANEL_PORT=8090 \
     STATIC_DIR=/app/frontend/dist \
-    SCRIPTS_DIR=/app/scripts
+    SCRIPTS_DIR=/app/scripts \
+    BACKUP_DIR=/backups
 
 WORKDIR /app
 
-# Install git (GitHub Ops), curl (healthcheck), and openssh-client (restricted local host deploy)
+# Install git (GitHub Ops), curl (healthcheck), openssh-client/sshpass (SSH/SFTP),
+# database dump clients (PostgreSQL, MySQL/MariaDB, SQLite), and transfer tools (rclone, rsync, gzip)
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git curl ca-certificates tzdata openssh-client \
+    && apt-get install -y --no-install-recommends \
+        git curl ca-certificates tzdata openssh-client sshpass \
+        postgresql-client default-mysql-client sqlite3 rsync rclone gzip \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Python backend dependencies
@@ -35,7 +39,7 @@ RUN pip install --no-cache-dir --upgrade pip \
 COPY --from=frontend-builder /build/frontend/dist /app/frontend/dist
 COPY scripts /app/scripts
 
-RUN mkdir -p /data /app/scripts
+RUN mkdir -p /data /app/scripts /backups
 
 WORKDIR /app/backend
 

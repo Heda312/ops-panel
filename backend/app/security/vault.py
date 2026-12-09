@@ -21,6 +21,16 @@ SECRET_FIELD_MARKERS = (
     "webhook",
     "credential",
     "header",
+    "rclone_conf",
+    "dsn",
+    "uri",
+    "connection_string",
+)
+
+OPAQUE_SECRET_FIELDS = (
+    "private_key",
+    "rclone_conf",
+    "passphrase",
 )
 
 
@@ -87,12 +97,34 @@ def mask_connection_config(config: dict[str, Any]) -> dict[str, str]:
         if val is None or val == "":
             continue
         lower = key.lower()
-        if any(marker in lower for marker in SECRET_FIELD_MARKERS):
+        if lower == "secrets" and isinstance(val, dict):
+            non_empty_keys = sorted(str(k) for k, v in val.items() if str(k).strip() and v is not None)
+            if non_empty_keys:
+                preview = ", ".join(non_empty_keys[:6])
+                suffix = f" (+{len(non_empty_keys) - 6})" if len(non_empty_keys) > 6 else ""
+                masked["secret_keys"] = f"{len(non_empty_keys)} key(s): {preview}{suffix}"
+            continue
+        if lower in OPAQUE_SECRET_FIELDS:
+            masked[key] = "••••configured"
+        elif any(marker in lower for marker in SECRET_FIELD_MARKERS):
             masked[key] = mask_secret_value(val)
         elif isinstance(val, (dict, list)):
             masked[key] = "configured"
         else:
-            # Show non-secret display metadata (e.g. chat_id, base_url) truncated safely
+            # Show non-secret display metadata (e.g. chat_id, base_url, host, engine) truncated safely
             text = str(val)
             masked[key] = text if len(text) <= 64 else f"{text[:40]}…{text[-8:]}"
     return masked
+
+
+def redact_secrets(text: str, secret_values: list[str] | set[str]) -> str:
+    """Scrub any decrypted secret values from log lines before SSE broadcast or SQLite persistence."""
+    if not text or not secret_values:
+        return text
+    cleaned = text
+    # Sort longest first so partial substrings don't break longer secrets
+    unique = sorted({s for s in secret_values if s and len(s) >= 4}, key=len, reverse=True)
+    for secret in unique:
+        if secret in cleaned:
+            cleaned = cleaned.replace(secret, "[REDACTED]")
+    return cleaned

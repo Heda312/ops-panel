@@ -2,21 +2,39 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
+import os
+import re
+import shlex
+import shutil
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.config import get_settings
 from app.database import get_session_factory
 from app.models.tables import Connection, ConnectionProvider, Monitor
 from app.security.vault import decrypt_dict
 from app.services.host_metrics import resolve_effective_lan_ip
+from app.services.secret_injector import VaultExecutionContext, sanitize_env_key
+
+
+def _now_app_iso() -> str:
+    """Return current ISO-8601 timestamp in the configured app timezone (default Asia/Jakarta)."""
+    try:
+        tz = ZoneInfo(get_settings().tz)
+    except ZoneInfoNotFoundError:
+        tz = timezone.utc
+    return datetime.now(tz).isoformat(timespec="seconds")
 
 
 def _build_hermes_webhook_request(
@@ -139,7 +157,7 @@ async def test_connection_entry(conn: Connection) -> dict[str, Any]:
                     "event": "connection_test",
                     "source": "ops-panel",
                     "lan_ip": resolve_effective_lan_ip(),
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "timestamp": _now_app_iso(),
                 }
                 raw_body, headers = _build_hermes_webhook_request(test_payload, secret)
                 resp = await client.post(
@@ -160,6 +178,18 @@ async def test_connection_entry(conn: Connection) -> dict[str, Any]:
                     "latency_ms": latency,
                 }
 
+            if conn.provider == ConnectionProvider.database:
+                return await _test_database_connection(conn, config, t0)
+
+            if conn.provider == ConnectionProvider.ssh:
+                return await _test_ssh_connection(conn, config, t0)
+
+            if conn.provider == ConnectionProvider.rclone_remote:
+                return await _test_rclone_connection(conn, config, t0)
+
+            if conn.provider == ConnectionProvider.custom_secret:
+                return _test_custom_secret_connection(config, t0)
+
             # generic_http
             url = str(config.get("url") or config.get("base_url") or "").strip()
             if not url:
@@ -176,9 +206,300 @@ async def test_connection_entry(conn: Connection) -> dict[str, Any]:
                 "message": f"Endpoint responded HTTP {resp.status_code}",
                 "latency_ms": latency,
             }
+    except TimeoutError as exc:
+        latency = int((time.perf_counter() - t0) * 1000)
+        detail = str(exc).strip() or "timed out"
+        return {"ok": False, "message": f"Connection error: {detail}", "latency_ms": latency}
     except Exception as exc:
         latency = int((time.perf_counter() - t0) * 1000)
-        return {"ok": False, "message": f"Connection error: {exc}", "latency_ms": latency}
+        detail = str(exc).strip() or exc.__class__.__name__
+        return {"ok": False, "message": f"Connection error: {detail}", "latency_ms": latency}
+
+
+async def _test_database_connection(
+    conn: Connection,
+    config: dict[str, Any],
+    t0: float,
+) -> dict[str, Any]:
+    """Probe database reachability/file existence safely (direct or via linked SSH connection)."""
+    engine = str(config.get("engine") or "postgresql").strip().lower()
+    database = str(config.get("database") or "").strip()
+    host = str(config.get("host") or "127.0.0.1").strip()
+    default_port = 5432 if engine == "postgresql" else 3306
+    try:
+        port = int(config.get("port") or default_port)
+    except (TypeError, ValueError):
+        port = default_port
+    ssh_conn_id = int(config["ssh_connection_id"]) if config.get("ssh_connection_id") else None
+
+    if engine == "sqlite":
+        if not database:
+            return {"ok": False, "message": "SQLite connection requires database file path"}
+        if ssh_conn_id:
+            async with VaultExecutionContext(extra_connection_ids=[ssh_conn_id]) as ctx:
+                argv, ssh_env, target = ctx.prepare_ssh_command(
+                    ssh_conn_id, f"test -f {shlex.quote(database)} && echo SQLITE_OK"
+                )
+                proc = await asyncio.create_subprocess_exec(
+                    *argv,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    env={**os.environ, **ssh_env},
+                )
+                out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=12.0)
+                latency = int((time.perf_counter() - t0) * 1000)
+                if proc.returncode == 0 and b"SQLITE_OK" in out_b:
+                    return {
+                        "ok": True,
+                        "message": f"Remote SQLite file verified on {target}",
+                        "latency_ms": latency,
+                    }
+                err_text = err_b.decode("utf-8", errors="replace").strip() or "file not found"
+                return {
+                    "ok": False,
+                    "message": ctx.redact(f"Remote SQLite check failed: {err_text}"),
+                    "latency_ms": latency,
+                }
+
+        p = Path(database)
+        latency = int((time.perf_counter() - t0) * 1000)
+        if p.is_file():
+            return {
+                "ok": True,
+                "message": f"SQLite file accessible ({p.stat().st_size} bytes)",
+                "latency_ms": latency,
+            }
+        return {"ok": False, "message": f"SQLite file not found at '{database}'", "latency_ms": latency}
+
+    if engine not in ("postgresql", "mysql", "mariadb"):
+        return {"ok": False, "message": f"Unsupported database engine '{engine}'"}
+    if not host:
+        return {"ok": False, "message": "Database host is required"}
+
+    if ssh_conn_id:
+        async with VaultExecutionContext(extra_connection_ids=[ssh_conn_id]) as ctx:
+            async with ctx.open_ssh_tunnel(ssh_conn_id, host, port) as (local_port, target):
+                return await _probe_tcp_database(
+                    engine=engine,
+                    probe_host="127.0.0.1",
+                    probe_port=local_port,
+                    display_host=host,
+                    display_port=port,
+                    database=database,
+                    t0=t0,
+                    via_label=target,
+                )
+
+    return await _probe_tcp_database(
+        engine=engine,
+        probe_host=host,
+        probe_port=port,
+        display_host=host,
+        display_port=port,
+        database=database,
+        t0=t0,
+        via_label=None,
+    )
+
+
+async def _probe_tcp_database(
+    engine: str,
+    probe_host: str,
+    probe_port: int,
+    display_host: str,
+    display_port: int,
+    database: str,
+    t0: float,
+    via_label: str | None = None,
+) -> dict[str, Any]:
+    """Verify PostgreSQL/MySQL/MariaDB reachability (directly or over an SSH local tunnel)."""
+    via_suffix = f" via SSH tunnel ({via_label})" if via_label else ""
+
+    if engine == "postgresql" and shutil.which("pg_isready"):
+        proc = await asyncio.create_subprocess_exec(
+            shutil.which("pg_isready") or "pg_isready",
+            "-h",
+            probe_host,
+            "-p",
+            str(probe_port),
+            "-t",
+            "5",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=6.0)
+        latency = int((time.perf_counter() - t0) * 1000)
+        if proc.returncode == 0:
+            return {
+                "ok": True,
+                "message": f"PostgreSQL accepting connections at {display_host}:{display_port}{via_suffix}",
+                "latency_ms": latency,
+            }
+        detail = (out_b + err_b).decode("utf-8", errors="replace").strip()
+        return {
+            "ok": False,
+            "message": (
+                f"PostgreSQL probe failed for {display_host}:{display_port}{via_suffix} "
+                f"(code {proc.returncode}): {detail}"
+            ),
+            "latency_ms": latency,
+        }
+
+    reader, writer = await asyncio.wait_for(
+        asyncio.open_connection(probe_host, probe_port),
+        timeout=5.0,
+    )
+    try:
+        if via_label and engine in ("mysql", "mariadb"):
+            # MySQL/MariaDB sends a greeting immediately; EOF means target refused/unreachable.
+            banner = await asyncio.wait_for(reader.read(64), timeout=5.0)
+            latency = int((time.perf_counter() - t0) * 1000)
+            if not banner:
+                return {
+                    "ok": False,
+                    "message": (
+                        f"SSH tunnel via {via_label} opened, but {display_host}:{display_port} "
+                        "closed immediately (target refused or unreachable)"
+                    ),
+                    "latency_ms": latency,
+                }
+            return {
+                "ok": True,
+                "message": (
+                    f"{engine} handshake verified at {display_host}:{display_port}{via_suffix} "
+                    f"(db: {database or 'default'})"
+                ),
+                "latency_ms": latency,
+            }
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+    latency = int((time.perf_counter() - t0) * 1000)
+    return {
+        "ok": True,
+        "message": (
+            f"{engine} TCP port reachable at {display_host}:{display_port}{via_suffix} "
+            f"(db: {database or 'default'})"
+        ),
+        "latency_ms": latency,
+    }
+
+
+async def _test_ssh_connection(
+    conn: Connection,
+    _config: dict[str, Any],
+    t0: float,
+) -> dict[str, Any]:
+    """Verify SSH login to a remote Linux/VPS host using ephemeral 0600 key or sshpass."""
+    assert conn.id is not None
+    async with VaultExecutionContext(extra_connection_ids=[conn.id]) as ctx:
+        argv, ssh_env, target_label = ctx.prepare_ssh_command(conn.id, "echo ops-panel-ssh-ok")
+        proc = await asyncio.create_subprocess_exec(
+            *argv,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env={**os.environ, **ssh_env},
+        )
+        out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=12.0)
+        latency = int((time.perf_counter() - t0) * 1000)
+        stdout = out_b.decode("utf-8", errors="replace").strip()
+        stderr = ctx.redact(err_b.decode("utf-8", errors="replace").strip())
+        if proc.returncode == 0 and "ops-panel-ssh-ok" in stdout:
+            return {
+                "ok": True,
+                "message": f"SSH handshake verified on {target_label}",
+                "latency_ms": latency,
+            }
+        return {
+            "ok": False,
+            "message": f"SSH test failed on {target_label}: {stderr or f'exit code {proc.returncode}'}",
+            "latency_ms": latency,
+        }
+
+
+async def _test_rclone_connection(
+    conn: Connection,
+    config: dict[str, Any],
+    t0: float,
+) -> dict[str, Any]:
+    """Validate rclone.conf section and optionally probe remote listing with rclone."""
+    assert conn.id is not None
+    remote_name = str(config.get("remote_name") or "").strip().rstrip(":")
+    base_path = str(config.get("base_path") or "").strip().strip("/")
+    rclone_conf = str(config.get("rclone_conf") or "").strip()
+    if not remote_name or not rclone_conf:
+        return {"ok": False, "message": "rclone_remote requires both remote_name and rclone_conf"}
+    if not re.search(rf"^\[\s*{re.escape(remote_name)}\s*\]$", rclone_conf, flags=re.MULTILINE):
+        return {
+            "ok": False,
+            "message": f"rclone.conf does not contain section header '[{remote_name}]'",
+        }
+
+    rclone_bin = shutil.which("rclone")
+    if not rclone_bin:
+        latency = int((time.perf_counter() - t0) * 1000)
+        return {
+            "ok": True,
+            "message": (
+                f"Config syntax for [{remote_name}] valid "
+                "(rclone binary not installed in this dev environment)"
+            ),
+            "latency_ms": latency,
+        }
+
+    async with VaultExecutionContext(extra_connection_ids=[conn.id]) as ctx:
+        conf_file = ctx.write_secret_file(f"rclone_test_{conn.id}.conf", rclone_conf + "\n")
+        target = f"{remote_name}:{base_path}" if base_path else f"{remote_name}:"
+        proc = await asyncio.create_subprocess_exec(
+            rclone_bin,
+            "lsd",
+            target,
+            "--max-depth",
+            "1",
+            "--config",
+            str(conf_file),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=15.0)
+        latency = int((time.perf_counter() - t0) * 1000)
+        if proc.returncode == 0:
+            return {
+                "ok": True,
+                "message": f"rclone remote '{target}' verified",
+                "latency_ms": latency,
+            }
+        err_msg = ctx.redact(err_b.decode("utf-8", errors="replace").strip())
+        return {
+            "ok": False,
+            "message": f"rclone test failed for '{target}': {err_msg[:300]}",
+            "latency_ms": latency,
+        }
+
+
+def _test_custom_secret_connection(config: dict[str, Any], t0: float) -> dict[str, Any]:
+    """Validate custom_secret key-value pairs for safe env var injection."""
+    raw_secrets = config.get("secrets")
+    latency = int((time.perf_counter() - t0) * 1000)
+    if not isinstance(raw_secrets, dict) or len(raw_secrets) == 0:
+        return {
+            "ok": False,
+            "message": "Custom Secret vault entry has no key-value pairs configured",
+            "latency_ms": latency,
+        }
+    valid_keys = [k for k in raw_secrets if sanitize_env_key(str(k))]
+    if not valid_keys:
+        return {
+            "ok": False,
+            "message": "No valid environment variable key names found",
+            "latency_ms": latency,
+        }
+    return {
+        "ok": True,
+        "message": f"Validated {len(valid_keys)} encrypted secret key(s) ready for task injection",
+        "latency_ms": latency,
+    }
 
 
 async def _send_to_connection(
@@ -206,7 +527,7 @@ async def _send_to_connection(
         "severity": severity,
         "title": title,
         "summary": summary,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": _now_app_iso(),
         "lan_ip": resolve_effective_lan_ip(),
         "error_tail_lines": error_lines[-15:],
         "context": context or {},

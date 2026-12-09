@@ -1,6 +1,7 @@
 import type {
   ApiKeyItem,
   ApprovalItem,
+  BackupArtifactItem,
   ConnectionItem,
   ConnectionProvider,
   ContainerInspect,
@@ -14,9 +15,12 @@ import type {
   MonitorItem,
   OverviewResponse,
   PortMapResponse,
+  RuntimeToolsResponse,
   ServiceConfigResponse,
+  TaskActionType,
   TaskItem,
   TaskRunItem,
+  TaskTemplateItem,
   User,
 } from "./types";
 
@@ -161,8 +165,9 @@ export const api = {
       { method: "POST" },
     ),
 
-  // Dynamic Tasks & Audit Log
+  // Dynamic Tasks, Templates & Audit Log
   getTasks: () => request<TaskItem[]>("/api/tasks"),
+  getTaskTemplates: () => request<TaskTemplateItem[]>("/api/tasks/templates"),
   createTask: (payload: Record<string, unknown>) =>
     request<TaskItem>("/api/tasks", { method: "POST", body: JSON.stringify(payload) }),
   updateTask: (id: number, payload: Record<string, unknown>) =>
@@ -172,7 +177,7 @@ export const api = {
     request<{ run_id: number; status: string }>(`/api/tasks/${id}/run`, { method: "POST" }),
   testRunTask: (payload: {
     name: string;
-    action_type: "shell" | "http" | "docker";
+    action_type: TaskActionType;
     action_config: Record<string, unknown>;
   }) =>
     request<{ run_id: number; status: string }>("/api/tasks/test-run", {
@@ -180,6 +185,24 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   getTaskRuns: (limit = 50) => request<TaskRunItem[]>(`/api/task-runs?limit=${limit}`),
+
+  // Backup Artifacts & Runtime Tools
+  getBackups: (params?: { limit?: number; destination_type?: string; status_filter?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.limit) qs.set("limit", String(params.limit));
+    if (params?.destination_type && params.destination_type !== "all") {
+      qs.set("destination_type", params.destination_type);
+    }
+    if (params?.status_filter && params.status_filter !== "all") {
+      qs.set("status_filter", params.status_filter);
+    }
+    const q = qs.toString();
+    return request<BackupArtifactItem[]>(`/api/backups${q ? `?${q}` : ""}`);
+  },
+  getRuntimeTools: () => request<RuntimeToolsResponse>("/api/backups/tools"),
+  deleteBackupArtifact: (id: number) =>
+    request<{ ok: boolean; file_removed: boolean }>(`/api/backups/${id}`, { method: "DELETE" }),
+  backupDownloadUrl: (id: number) => `/api/backups/${id}/download`,
 
   // GitHub Ops
   getGitHubRepos: () => request<GitHubRepoItem[]>("/api/github/repos"),

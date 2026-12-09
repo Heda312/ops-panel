@@ -27,13 +27,14 @@ services:
     depends_on:
       - docker-socket-proxy
     environment:
-      - TZ=${TZ:-UTC}
+      - TZ=${TZ:-Asia/Jakarta}
       - PANEL_PORT=${PANEL_PORT:-8090}
       - LAN_IP=${LAN_IP:-auto}
       - DOCKER_HOST=tcp://127.0.0.1:2375
       - HOST_PROC=/host/proc
       - HOST_SYS=/host/sys
       - DATABASE_URL=sqlite+aiosqlite:////data/panel.db
+      - BACKUP_DIR=${BACKUP_DIR:-/backups}
       - VAULT_MASTER_KEY=${VAULT_MASTER_KEY}
       - SESSION_SECRET=${SESSION_SECRET}
       - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
@@ -44,7 +45,9 @@ services:
       - GITHUB_SYNC_INTERVAL_MIN=${GITHUB_SYNC_INTERVAL_MIN:-7}
     volumes:
       - ./data:/data
+      - ./backups:/backups
       - ./scripts:/app/scripts
       - ./secrets:/run/secrets/ops-deploy:ro
+      - /home/heda/homelab:/home/heda/homelab
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro
